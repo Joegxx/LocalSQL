@@ -32,6 +32,12 @@ public final class SemanticAnalyzer {
     private final Catalog catalog;
     private final FunctionCatalog functions;
     private final boolean strictFunctions;
+    /**
+     * Registered UDF source names (lowercase). A UDF whose name also binds a
+     * built-in function is a deliberate ambiguity: the runtime refuses to
+     * silently let either side win (A3 conflict policy).
+     */
+    private final java.util.Set<String> registeredUdfNames;
 
     /** Operator encodings the builders emit as calls; never catalog-bound. */
     private static final java.util.Set<String> INTERNAL_OPERATOR_CALLS =
@@ -47,9 +53,21 @@ public final class SemanticAnalyzer {
      *                  unknown functions pass through unchecked.
      */
     public SemanticAnalyzer(Catalog catalog, FunctionCatalog functions, boolean strictFunctions) {
+        this(catalog, functions, strictFunctions, java.util.Set.of());
+    }
+
+    /**
+     * @param udfNames registered UDF source names; a call whose name binds
+     *                 both a UDF and a built-in is rejected as ambiguous.
+     */
+    public SemanticAnalyzer(Catalog catalog, FunctionCatalog functions, boolean strictFunctions,
+                            java.util.Set<String> udfNames) {
         this.catalog = catalog;
         this.functions = functions;
         this.strictFunctions = strictFunctions;
+        this.registeredUdfNames = udfNames == null ? java.util.Set.of()
+                : udfNames.stream().map(n -> n.toLowerCase(java.util.Locale.ROOT))
+                        .collect(java.util.stream.Collectors.toUnmodifiableSet());
     }
 
     public Relation analyze(Relation rel) {
@@ -59,27 +77,27 @@ public final class SemanticAnalyzer {
     /** @param defaultDatabase session database used to resolve unqualified names. */
     public Relation analyze(Relation rel, String defaultDatabase) {
         if (rel == null) return null;
-        Resolver r = new Resolver(new Scope(null, defaultDatabase), catalog, functions, strictFunctions);
+        Resolver r = new Resolver(new Scope(null, defaultDatabase), catalog, functions, strictFunctions, registeredUdfNames);
         return r.resolveRelation(rel);
     }
 
     /** Analyze a top-level statement; returns the (possibly rebuilt) statement. */
     public Statement analyze(Statement stmt, String defaultDatabase) {
         if (stmt instanceof Insert i) {
-            Resolver r = new Resolver(new Scope(null, defaultDatabase), catalog, functions, strictFunctions);
+            Resolver r = new Resolver(new Scope(null, defaultDatabase), catalog, functions, strictFunctions, registeredUdfNames);
             Relation query = r.resolveRelation(i.query());
             validateInsert(i, defaultDatabase);
             return new Insert(i.tableName(), i.overwrite(), i.columns(), query);
         }
         if (stmt instanceof CreateTable ct) {
-            Resolver r = new Resolver(new Scope(null, defaultDatabase), catalog, functions, strictFunctions);
+            Resolver r = new Resolver(new Scope(null, defaultDatabase), catalog, functions, strictFunctions, registeredUdfNames);
             Relation query = ct.query() == null ? null : r.resolveRelation(ct.query());
             validateCreateTable(ct, defaultDatabase);
             return new CreateTable(ct.tableName(), ct.ifNotExists(), ct.columns(), query, ct.likeSource(),
                     ct.partitionColumnNames());
         }
         if (stmt instanceof CreateView cv) {
-            Resolver r = new Resolver(new Scope(null, defaultDatabase), catalog, functions, strictFunctions);
+            Resolver r = new Resolver(new Scope(null, defaultDatabase), catalog, functions, strictFunctions, registeredUdfNames);
             Relation query = r.resolveRelation(cv.query());
             String db = databaseOf(cv.tableName(), defaultDatabase);
             if (catalog.getDatabase(db).isEmpty()) {
@@ -254,16 +272,19 @@ public final class SemanticAnalyzer {
 
     /** Binds a query tree in a given scope; see the class javadoc. */
     private static final class Resolver {
+        private final java.util.Set<String> udfNames;
         private final Scope scope;
         private final Catalog catalog;
         private final FunctionCatalog functions;
         private final boolean strictFunctions;
 
-        Resolver(Scope scope, Catalog catalog, FunctionCatalog functions, boolean strictFunctions) {
+        Resolver(Scope scope, Catalog catalog, FunctionCatalog functions, boolean strictFunctions,
+                 java.util.Set<String> udfNames) {
             this.scope = scope;
             this.catalog = catalog;
             this.functions = functions;
             this.strictFunctions = strictFunctions;
+            this.udfNames = udfNames;
         }
 
         Relation resolveRelation(Relation rel) {
@@ -287,7 +308,7 @@ public final class SemanticAnalyzer {
         private Relation resolveWith(With w) {
             List<CTERelation> resolvedCtes = new ArrayList<>();
             for (CTERelation cte : w.ctes()) {
-                Relation def = new Resolver(scope, catalog, functions, strictFunctions).resolveRelation(cte.definition());
+                Relation def = new Resolver(scope, catalog, functions, strictFunctions, udfNames).resolveRelation(cte.definition());
                 List<AttributeReference> out = def.output();
                 CTERelation resolved = new CTERelation(cte.name(), def, out);
                 scope.addCte(resolved);
@@ -690,14 +711,14 @@ public final class SemanticAnalyzer {
         private Relation resolveUnion(Union u) {
             List<Relation> children = new ArrayList<>();
             for (Relation c : u.children()) {
-                children.add(new Resolver(new Scope(scope, scope.sessionDatabase()), catalog, functions, strictFunctions).resolveRelation(c));
+                children.add(new Resolver(new Scope(scope, scope.sessionDatabase()), catalog, functions, strictFunctions, udfNames).resolveRelation(c));
             }
             return new Union(children, u.distinct(), u.kind());
         }
 
         private Relation resolveSubqueryAlias(SubqueryAlias s) {
             Scope childScope = new Scope(scope, scope.sessionDatabase());
-            Relation child = new Resolver(childScope, catalog, functions, strictFunctions).resolveRelation(s.child());
+            Relation child = new Resolver(childScope, catalog, functions, strictFunctions, udfNames).resolveRelation(s.child());
             List<AttributeReference> qualified = qualify(s.alias(), child.output());
             return new SubqueryAlias(child, s.alias(), qualified);
         }
@@ -716,6 +737,33 @@ public final class SemanticAnalyzer {
             }
             genScope.addRelation(g.viewAlias() != null ? List.of(g.viewAlias()) : List.of(), genCols);
             return new Generate(gen, g.generatorOutputNames(), g.viewAlias(), child);
+        }
+
+        /**
+         * Resolves a window specification attached to a function call
+         * (PARTITION BY / ORDER BY / frame offsets) against the FROM-level
+         * scope, so no raw Identifier survives into the IR.
+         */
+        private WindowSpec resolveWindowSpec(WindowSpec spec, Scope s) {
+            if (spec == null) return null;
+            List<Expression> parts = new ArrayList<>();
+            for (Expression p : spec.partitionBy()) parts.add(resolveExpr(p, s));
+            List<Sort.SortOrder> orders = new ArrayList<>();
+            for (Sort.SortOrder o : spec.orderBy()) {
+                orders.add(new Sort.SortOrder(resolveExpr(o.expr(), s), o.ascending(), o.nullsLast()));
+            }
+            WindowSpec.Frame frame = spec.frame();
+            if (frame != null) {
+                frame = new WindowSpec.Frame(frame.rows(),
+                        resolveBound(frame.start(), s), resolveBound(frame.end(), s));
+            }
+            return new WindowSpec(parts, orders, frame);
+        }
+
+        private WindowSpec.Bound resolveBound(WindowSpec.Bound bound, Scope s) {
+            if (bound == null) return null;
+            return new WindowSpec.Bound(bound.type(),
+                    bound.offset() == null ? null : resolveExpr(bound.offset(), s));
         }
 
         private Relation resolveWindow(Window wn) {
@@ -774,7 +822,9 @@ public final class SemanticAnalyzer {
                 return star;
             }
             if (expr instanceof Alias al) {
-                return new Alias(resolveExpr(al.child(), s), al.name(), al.qualifier());
+                Alias rebuilt = new Alias(resolveExpr(al.child(), s), al.name(), al.qualifier());
+                rebuilt.setDataType(rebuilt.child().dataType());
+                return rebuilt;
             }
             if (expr instanceof Literal lit) {
                 lit.setDataType(inferLiteral(lit));
@@ -782,17 +832,26 @@ public final class SemanticAnalyzer {
             }
             if (expr instanceof IntervalLiteral iv) return iv;
             if (expr instanceof BinaryExpression b) {
-                return new BinaryExpression(resolveExpr(b.left(), s), b.op(), resolveExpr(b.right(), s));
+                BinaryExpression rebuilt = new BinaryExpression(
+                        resolveExpr(b.left(), s), b.op(), resolveExpr(b.right(), s));
+                rebuilt.setDataType(TypeInference.binary(rebuilt));
+                return rebuilt;
             }
             if (expr instanceof UnaryExpression u) {
-                return new UnaryExpression(u.op(), resolveExpr(u.child(), s));
+                UnaryExpression rebuilt = new UnaryExpression(u.op(), resolveExpr(u.child(), s));
+                rebuilt.setDataType(TypeInference.unary(rebuilt));
+                return rebuilt;
             }
             if (expr instanceof FunctionCall f) {
-                bindFunction(f);
+                Optional<FunctionInfo> info = bindFunction(f);
                 List<Expression> args = new ArrayList<>();
                 for (Expression a : f.arguments()) args.add(resolveExpr(a, s));
                 FunctionCall rebuilt = new FunctionCall(f.name(), args, f.distinct());
-                rebuilt.setWindowSpec(f.windowSpec());
+                // the OVER (...) spec is part of the expression and must be
+                // resolved too, or raw identifiers would reach the generator
+                rebuilt.setWindowSpec(resolveWindowSpec(f.windowSpec(), s));
+                rebuilt.setIgnoreNulls(f.ignoreNulls());
+                rebuilt.setDataType(TypeInference.function(rebuilt, info.orElse(null)));
                 return rebuilt;
             }
             if (expr instanceof CaseWhen c) {
@@ -801,20 +860,28 @@ public final class SemanticAnalyzer {
                     branches.add(new CaseWhen.WhenBranch(
                             resolveExpr(b.condition(), s), resolveExpr(b.value(), s)));
                 }
-                return new CaseWhen(branches, resolveExpr(c.elseValue(), s));
+                CaseWhen rebuilt = new CaseWhen(branches, resolveExpr(c.elseValue(), s));
+                rebuilt.setDataType(TypeInference.caseWhen(rebuilt));
+                return rebuilt;
             }
             if (expr instanceof Cast c) {
-                return new Cast(resolveExpr(c.child(), s), c.target());
+                Cast rebuilt = new Cast(resolveExpr(c.child(), s), c.target(), c.tryCast());
+                rebuilt.setDataType(c.target());
+                return rebuilt;
             }
             if (expr instanceof InList il) {
                 List<Expression> list = new ArrayList<>();
                 for (Expression item : il.list()) list.add(resolveExpr(item, s));
-                return new InList(resolveExpr(il.value(), s), list, il.negated());
+                InList rebuilt = new InList(resolveExpr(il.value(), s), list, il.negated());
+                rebuilt.setDataType(new io.github.joegxx.localsql.ir.type.BooleanType());
+                return rebuilt;
             }
             if (expr instanceof ArrayExpr ae) {
                 List<Expression> els = new ArrayList<>();
                 for (Expression el : ae.elements()) els.add(resolveExpr(el, s));
-                return new ArrayExpr(els);
+                ArrayExpr rebuilt = new ArrayExpr(els);
+                rebuilt.setDataType(TypeInference.arrayLiteral(rebuilt));
+                return rebuilt;
             }
             if (expr instanceof MapExpr me) {
                 List<Map.Entry<Expression, Expression>> entries = new ArrayList<>();
@@ -840,10 +907,10 @@ public final class SemanticAnalyzer {
                 return new Lambda(lam.variables(), resolveExpr(lam.body(), varScope));
             }
             if (expr instanceof ScalarSubquery sq) {
-                return new ScalarSubquery(new Resolver(new Scope(s, s.sessionDatabase()), catalog, functions, strictFunctions).resolveRelation(sq.query()));
+                return new ScalarSubquery(new Resolver(new Scope(s, s.sessionDatabase()), catalog, functions, strictFunctions, udfNames).resolveRelation(sq.query()));
             }
             if (expr instanceof Subquery sq) {
-                return new Subquery(new Resolver(new Scope(s, s.sessionDatabase()), catalog, functions, strictFunctions).resolveRelation(sq.query()));
+                return new Subquery(new Resolver(new Scope(s, s.sessionDatabase()), catalog, functions, strictFunctions, udfNames).resolveRelation(sq.query()));
             }
             return expr;
         }
@@ -855,37 +922,81 @@ public final class SemanticAnalyzer {
          * functions pass through so the transition period keeps native
          * passthrough behavior.
          */
-        private void bindFunction(FunctionCall f) {
-            if (functions == null) return;
+        private Optional<FunctionInfo> bindFunction(FunctionCall f) {
+            if (functions == null) return Optional.empty();
             // operator encodings, not catalog-able functions: the builders
             // emit infix BETWEEN/EXISTS/LIKE/RLIKE as calls for the generator
-            if (INTERNAL_OPERATOR_CALLS.contains(f.name().toLowerCase(java.util.Locale.ROOT))) return;
+            if (INTERNAL_OPERATOR_CALLS.contains(f.name().toLowerCase(java.util.Locale.ROOT))) {
+                return Optional.empty();
+            }
+            // A3: a UDF and a built-in sharing one source name is ambiguous —
+            // never resolve silently by registration order or rewrite timing.
+            String udfLookup = f.name().toLowerCase(java.util.Locale.ROOT);
+            if (udfNames.contains(udfLookup) && functions.lookup(f.name()).isPresent()) {
+                throw new IllegalArgumentException(
+                        "Function '" + f.name() + "' is ambiguous: it is registered both as a UDF "
+                                + "and as a built-in function. Rename the UDF or remove the built-in "
+                                + "mapping.");
+            }
             Optional<FunctionInfo> info = functions.lookup(f.name());
             if (info.isEmpty()) {
                 if (strictFunctions) {
                     throw new IllegalArgumentException("Function not found: " + f.name());
                 }
-                return;
+                return Optional.empty();
             }
             if (!info.get().acceptsArity(f.arguments().size())) {
                 throw new IllegalArgumentException(
                         "Function " + info.get().name() + " does not accept " + f.arguments().size()
                                 + " argument(s): expected " + info.get().minArgs() + ".." + info.get().maxArgs());
             }
+            return info;
         }
 
         private DataType inferLiteral(Literal e) {
             return switch (e.kind()) {
                 case NULL -> new io.github.joegxx.localsql.ir.type.NullType();
                 case BOOLEAN -> new io.github.joegxx.localsql.ir.type.BooleanType();
-                case INTEGER -> io.github.joegxx.localsql.ir.type.IntegralType.INT;
-                case DECIMAL -> new io.github.joegxx.localsql.ir.type.FractionalType(64);
+                case INTEGER -> integerLiteralType(e);
+                case DECIMAL -> decimalLiteralType(String.valueOf(e.value()));
                 case DOUBLE -> io.github.joegxx.localsql.ir.type.FractionalType.DOUBLE;
                 case STRING -> new io.github.joegxx.localsql.ir.type.StringType();
                 case DATE -> new io.github.joegxx.localsql.ir.type.DateType();
                 case TIMESTAMP -> new io.github.joegxx.localsql.ir.type.TimestampType();
             };
         }
+
+        /** Spark: an integer literal is INT unless it does not fit, then BIGINT. */
+        private static DataType integerLiteralType(Literal e) {
+            if (e.value() instanceof Number n) {
+                long v = n.longValue();
+                if (v < Integer.MIN_VALUE || v > Integer.MAX_VALUE) {
+                    return io.github.joegxx.localsql.ir.type.IntegralType.BIGINT;
+                }
+            }
+            return io.github.joegxx.localsql.ir.type.IntegralType.INT;
+        }
+
+        /** Decimal literal text -> DecimalType(precision, scale), 38 capped. */
+        private static DataType decimalLiteralType(String text) {
+            String t = text.trim();
+            if (t.startsWith("-") || t.startsWith("+")) t = t.substring(1);
+            int dot = t.indexOf('.');
+            String intPart = dot < 0 ? t : t.substring(0, dot);
+            String fracPart = dot < 0 ? "" : t.substring(dot + 1);
+            // Spark does not count leading zeros in the integer part
+            int firstNonZero = 0;
+            while (firstNonZero < intPart.length() && intPart.charAt(firstNonZero) == '0') firstNonZero++;
+            int intDigits = intPart.length() - firstNonZero;
+            int scale = fracPart.length();
+            int precision = Math.max(1, intDigits + scale);
+            if (precision > 38) {
+                precision = 38;
+                scale = Math.min(scale, 38);
+            }
+            return new io.github.joegxx.localsql.ir.type.DecimalType(precision, Math.min(scale, precision));
+        }
+
     }
 }
 

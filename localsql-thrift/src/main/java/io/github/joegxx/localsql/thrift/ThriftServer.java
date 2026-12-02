@@ -35,22 +35,42 @@ public final class ThriftServer {
     private LocalSqlThriftService service;
 
     public ThriftServer(CatalogService catalogService, DuckDbExecutor executor) {
-        this(catalogService, executor, "default", null, null);
+        this(catalogService, executor, "default", null,
+                (io.github.joegxx.localsql.duckdb.DuckDbSqlGenerator) null,
+                io.github.joegxx.localsql.rewrite.CustomFunctionRules.empty());
     }
 
     public ThriftServer(CatalogService catalogService, DuckDbExecutor executor, String defaultDatabase) {
-        this(catalogService, executor, defaultDatabase, null, null);
+        this(catalogService, executor, defaultDatabase, null,
+                (io.github.joegxx.localsql.duckdb.DuckDbSqlGenerator) null,
+                io.github.joegxx.localsql.rewrite.CustomFunctionRules.empty());
     }
 
     public ThriftServer(CatalogService catalogService, DuckDbExecutor executor, String defaultDatabase,
                         UdfSupport udfSupport) {
-        this(catalogService, executor, defaultDatabase, udfSupport, null);
+        this(catalogService, executor, defaultDatabase, udfSupport,
+                (io.github.joegxx.localsql.duckdb.DuckDbSqlGenerator) null,
+                io.github.joegxx.localsql.rewrite.CustomFunctionRules.empty());
     }
 
     public ThriftServer(CatalogService catalogService, DuckDbExecutor executor, String defaultDatabase,
                         UdfSupport udfSupport, io.github.joegxx.localsql.duckdb.DuckDbSqlGenerator generator) {
+        this(catalogService, executor, defaultDatabase, udfSupport, generator,
+                io.github.joegxx.localsql.rewrite.CustomFunctionRules.empty());
+    }
+
+    public ThriftServer(CatalogService catalogService, DuckDbExecutor executor, String defaultDatabase,
+                        UdfSupport udfSupport,
+                        io.github.joegxx.localsql.rewrite.CustomFunctionRules customFunctionRules) {
+        this(catalogService, executor, defaultDatabase, udfSupport,
+                (io.github.joegxx.localsql.duckdb.DuckDbSqlGenerator) null, customFunctionRules);
+    }
+
+    public ThriftServer(CatalogService catalogService, DuckDbExecutor executor, String defaultDatabase,
+                        UdfSupport udfSupport, io.github.joegxx.localsql.duckdb.DuckDbSqlGenerator generator,
+                        io.github.joegxx.localsql.rewrite.CustomFunctionRules customFunctionRules) {
         this.catalogService = catalogService;
-        this.pipeline = new SqlPipeline(catalogService, executor, udfSupport, generator);
+        this.pipeline = new SqlPipeline(catalogService, executor, udfSupport, generator, customFunctionRules);
         this.defaultDatabase = defaultDatabase == null || defaultDatabase.isBlank()
                 ? "default" : defaultDatabase;
     }
@@ -59,28 +79,27 @@ public final class ThriftServer {
         return defaultDatabase;
     }
 
-    public void start(int port) {
+    /**
+     * Bind and start serving. The bind happens on the calling thread so a
+     * port conflict is reported to the caller instead of terminating the
+     * host JVM; returning normally means the socket is listening and the
+     * server is accepting connections (no readiness sleep needed by clients).
+     */
+    public void start(int port) throws TTransportException {
+        if (server != null) {
+            throw new IllegalStateException("ThriftServer is already started");
+        }
         service = new LocalSqlThriftService(catalogService, pipeline, defaultDatabase);
         TCLIService.Processor<LocalSqlThriftService> processor = new TCLIService.Processor<>(service);
-        Thread serverThread = new Thread(() -> {
-            try {
-                TServerSocket transport = new TServerSocket(port);
-                TThreadPoolServer.Args args = new TThreadPoolServer.Args(transport)
-                        .processor(processor)
-                        .transportFactory(new HiveServerTTransportFactory())
-                        .minWorkerThreads(5)
-                        .maxWorkerThreads(50);
-                server = new TThreadPoolServer(args);
-                LOG.info("HiveServer2 Thrift server listening on port {} (jdbc:hive2://localhost:{})", port, port);
-                server.serve();
-            } catch (TTransportException e) {
-                // A silent bind failure is the worst outcome: the JVM keeps
-                // running while clients get connection refused. Fail loudly.
-                LOG.error("Thrift server failed to bind port {}. Is another instance running? " +
-                        "Hint: lsof -iTCP:{} -sTCP:LISTEN", port, port, e);
-                System.exit(1);
-            }
-        }, "localsql-thrift-server");
+        TServerSocket transport = new TServerSocket(port);
+        TThreadPoolServer.Args args = new TThreadPoolServer.Args(transport)
+                .processor(processor)
+                .transportFactory(new HiveServerTTransportFactory())
+                .minWorkerThreads(5)
+                .maxWorkerThreads(50);
+        server = new TThreadPoolServer(args);
+        LOG.info("HiveServer2 Thrift server listening on port {} (jdbc:hive2://localhost:{})", port, port);
+        Thread serverThread = new Thread(server::serve, "localsql-thrift-server");
         serverThread.setDaemon(true);
         serverThread.start();
     }

@@ -63,6 +63,7 @@ public final class ExpressionLowering {
             new io.github.joegxx.localsql.ir.type.BinaryType();
     private final java.util.Set<String> udtfNames;
     private final boolean starRocksScope;
+    private final CustomFunctionRules customRules;
 
     public ExpressionLowering() { this(java.util.Set.of()); }
 
@@ -81,8 +82,19 @@ public final class ExpressionLowering {
      *                       as well; Spark sessions must never see them.
      */
     public ExpressionLowering(java.util.Set<String> udtfNames, boolean starRocksScope) {
+        this(udtfNames, starRocksScope, CustomFunctionRules.empty());
+    }
+
+    /**
+     * @param customRules compiled --function-map rules. Their source names
+     *                    take precedence over built-in lowering so a user
+     *                    override has exactly one conversion owner.
+     */
+    public ExpressionLowering(java.util.Set<String> udtfNames, boolean starRocksScope,
+                              CustomFunctionRules customRules) {
         this.udtfNames = udtfNames == null ? java.util.Set.of() : udtfNames;
         this.starRocksScope = starRocksScope;
+        this.customRules = customRules == null ? CustomFunctionRules.empty() : customRules;
     }
 
     private static final IntegralType UBIGINT = new IntegralType(64, false);
@@ -355,6 +367,12 @@ public final class ExpressionLowering {
     // ------------------------------------------------------------------
 
     Expression lower(Expression e) {
+        if (e instanceof FunctionCall f && customRules.contains(f.name())) {
+            List<Expression> args = new ArrayList<>();
+            for (Expression a : f.arguments()) args.add(lower(a));
+            Expression custom = customRules.apply(f, args);
+            if (custom != null) return custom;
+        }
         if (e instanceof FunctionCall f && f.windowSpec() == null) {
             Expression lowered = lowerCall(f);
             if (lowered != null) return lowered;

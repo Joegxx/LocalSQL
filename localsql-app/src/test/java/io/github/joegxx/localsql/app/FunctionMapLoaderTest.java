@@ -27,6 +27,7 @@ class FunctionMapLoaderTest {
         assertEquals(2, fm.templates().size());
         assertTrue(fm.templates().containsKey("next_friday"));
         assertTrue(fm.templates().containsKey("normalize_phone"));
+        assertEquals(java.util.Set.of("my_size", "next_friday", "normalize_phone"), fm.rules().names());
     }
 
     @Test
@@ -38,5 +39,15 @@ class FunctionMapLoaderTest {
         Path empty = Files.createTempFile("fmap", ".yaml");
         Files.writeString(empty, "functions:\n  fn: \"\"\n");
         assertThrows(IllegalArgumentException.class, () -> FunctionMapLoader.load(empty));
+    }
+
+    @Test
+    void rejectsUnsupportedTemplateSyntaxAtLoadTime() throws Exception {
+        Path bad = Files.createTempFile("fmap", ".yaml");
+        Files.writeString(bad, "functions:\n  bad_fn: \"CASE WHEN {0} THEN 1 ELSE 0 END\"\n");
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> FunctionMapLoader.load(bad));
+        assertTrue(ex.getMessage().contains("cannot be compiled"), ex.getMessage());
+        assertTrue(ex.getMessage().contains("bad_fn"), ex.getMessage());
     }
 }

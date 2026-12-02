@@ -60,15 +60,41 @@ final class LocalSqlThriftService implements TCLIService.Iface {
         final TOperationHandle handle;
         final List<DuckDbExecutor.ColMeta> columns;
         final List<List<Object>> rows;
+        /** Owning session (null when the request carried no known session). */
+        final String sessionId;
+        /** Stable per-operation id reported by GetQueryId. */
+        final String queryId = UUID.randomUUID().toString();
+        /** Non-null when the statement failed; drives GetOperationStatus ERROR_STATE. */
+        final String errorMessage;
         boolean fetched;
         int fetchOffset = 0;
         OperationState(TOperationHandle handle, List<DuckDbExecutor.ColMeta> columns,
-                       List<List<Object>> rows, boolean fetched) {
+                       List<List<Object>> rows, String errorMessage, String sessionId) {
             this.handle = handle;
             this.columns = columns;
             this.rows = rows;
-            this.fetched = fetched;
+            this.errorMessage = errorMessage;
+            this.sessionId = sessionId;
         }
+    }
+
+    /**
+     * Record a freshly created operation, tagged with its owning live session
+     * so CloseSession can cascade-drop its cursors.
+     */
+    private OperationState recordOperation(TOperationHandle handle,
+                                           List<DuckDbExecutor.ColMeta> columns,
+                                           List<List<Object>> rows,
+                                           String errorMessage,
+                                           TSessionHandle session) {
+        String sessionId = null;
+        if (session != null) {
+            String candidate = guid(session);
+            sessionId = sessions.containsKey(candidate) ? candidate : null;
+        }
+        OperationState state = new OperationState(handle, columns, rows, errorMessage, sessionId);
+        operations.put(guid(handle), state);
+        return state;
     }
 
     @Override
@@ -122,7 +148,16 @@ final class LocalSqlThriftService implements TCLIService.Iface {
 
     @Override
     public TCloseSessionResp CloseSession(TCloseSessionReq req) {
-        sessions.remove(guid(req.getSessionHandle()));
+        if (!req.isSetSessionHandle()) {
+            return new TCloseSessionResp(error("Invalid session handle"));
+        }
+        String sessionId = guid(req.getSessionHandle());
+        if (sessions.remove(sessionId) == null) {
+            return new TCloseSessionResp(error("Invalid session handle"));
+        }
+        // Cascade: drop every operation owned by the closed session so a stale
+        // cursor handle can no longer fetch rows after the session is gone.
+        operations.values().removeIf(op -> sessionId.equals(op.sessionId));
         return new TCloseSessionResp(ok());
     }
 
@@ -151,10 +186,20 @@ final class LocalSqlThriftService implements TCLIService.Iface {
     @Override
     public TExecuteStatementResp ExecuteStatement(TExecuteStatementReq req) {
         String sql = req.getStatement();
+        // An unknown or missing session handle is rejected, never silently
+        // executed against the default session: that would let a stale handle
+        // run statements in someone else's database context.
+        if (!req.isSetSessionHandle()) {
+            return new TExecuteStatementResp(error("Invalid session handle"));
+        }
         String sessionId = guid(req.getSessionHandle());
         SessionState session = sessions.get(sessionId);
-        String currentDb = session != null ? session.currentDatabase : "default";
-        Dialect dialect = session != null ? session.dialect : Dialect.SPARK;
+        if (session == null) {
+            LOG.warn("ExecuteStatement rejected for unknown session handle: {}", sessionId);
+            return new TExecuteStatementResp(error("Invalid session handle"));
+        }
+        String currentDb = session.currentDatabase;
+        Dialect dialect = session.dialect;
         LOG.info("ExecuteStatement [session={}, db={}, dialect={}]: {}", sessionId, currentDb, dialect, sql);
         TOperationHandle opHandle = newHandle(TOperationType.EXECUTE_STATEMENT, true);
         try {
@@ -170,15 +215,16 @@ final class LocalSqlThriftService implements TCLIService.Iface {
                         session.currentDatabase = admin.get().newCurrentDatabase();
                     }
                     LOG.info("Admin statement handled: {} row(s)", result.rows().size());
-                    operations.put(guid(opHandle), new OperationState(opHandle, result.colMetas(), result.rows(), false));
+                    recordOperation(opHandle, result.colMetas(), result.rows(), null, req.getSessionHandle());
                 } else {
                     DuckDbExecutor.QueryResult result = pipeline.execute(sql, currentDb, dialect);
-                    operations.put(guid(opHandle), new OperationState(opHandle, result.colMetas(), result.rows(), false));
+                    recordOperation(opHandle, result.colMetas(), result.rows(), null, req.getSessionHandle());
                 }
             }
         } catch (Exception e) {
             LOG.error("Execute failed [session={}]: {}", sessionId, sql, e);
-            operations.put(guid(opHandle), new OperationState(opHandle, stringMetas("error"), List.of(List.of(e.getMessage())), false));
+            recordOperation(opHandle, stringMetas("error"), List.of(List.of(e.getMessage())),
+                    e.getMessage(), req.getSessionHandle());
             TExecuteStatementResp resp = new TExecuteStatementResp(error(e.getMessage()));
             resp.setOperationHandle(opHandle);
             return resp;
@@ -207,10 +253,10 @@ final class LocalSqlThriftService implements TCLIService.Iface {
         };
         for (Object[] t : types) rows.add(nullableRow(t));
         TOperationHandle h = newHandle(TOperationType.GET_TYPE_INFO, true);
-        operations.put(guid(h), new OperationState(h, stringMetas("TYPE_NAME", "DATA_TYPE", "PRECISION", "LITERAL_PREFIX", "LITERAL_SUFFIX",
+        recordOperation(h, stringMetas("TYPE_NAME", "DATA_TYPE", "PRECISION", "LITERAL_PREFIX", "LITERAL_SUFFIX",
                         "CREATE_PARAMS", "NULLABLE", "CASE_SENSITIVE", "SEARCHABLE", "UNSIGNED_ATTRIBUTE",
                         "FIXED_PREC_SCALE", "AUTO_INCREMENT"),
-                rows, false));
+                rows, null, req.getSessionHandle());
         TGetTypeInfoResp r = new TGetTypeInfoResp(ok());
         r.setOperationHandle(h);
         return r;
@@ -219,8 +265,8 @@ final class LocalSqlThriftService implements TCLIService.Iface {
     @Override
     public TGetCatalogsResp GetCatalogs(TGetCatalogsReq req) {
         TOperationHandle h = newHandle(TOperationType.GET_CATALOGS, true);
-        operations.put(guid(h), new OperationState(h, stringMetas("TABLE_CAT"),
-                List.of(List.of("spark_catalog")), false));
+        recordOperation(h, stringMetas("TABLE_CAT"),
+                List.of(List.of("spark_catalog")), null, req.getSessionHandle());
         TGetCatalogsResp r = new TGetCatalogsResp(ok());
         r.setOperationHandle(h);
         return r;
@@ -231,13 +277,17 @@ final class LocalSqlThriftService implements TCLIService.Iface {
         String pattern = req.getSchemaName();
         LOG.info("GetSchemas schemaPattern={}", pattern);
         List<List<Object>> rows = new ArrayList<>();
-        for (Catalog.Database db : catalogService.catalog().listDatabases()) {
-            if (pattern == null || pattern.isEmpty() || matches(db.name(), pattern)) {
-                rows.add(List.of(db.name(), "spark_catalog"));
+        // A2: metadata readers share the pipeline monitor so they never observe
+        // a DDL's intermediate (uncommitted) in-memory catalog state.
+        synchronized (pipeline) {
+            for (Catalog.Database db : catalogService.catalog().listDatabases()) {
+                if (pattern == null || pattern.isEmpty() || matches(db.name(), pattern)) {
+                    rows.add(List.of(db.name(), "spark_catalog"));
+                }
             }
         }
         TOperationHandle h = newHandle(TOperationType.GET_SCHEMAS, true);
-        operations.put(guid(h), new OperationState(h, stringMetas("TABLE_SCHEM", "TABLE_CATALOG"), rows, false));
+        recordOperation(h, stringMetas("TABLE_SCHEM", "TABLE_CATALOG"), rows, null, req.getSessionHandle());
         TGetSchemasResp r = new TGetSchemasResp(ok());
         r.setOperationHandle(h);
         return r;
@@ -253,19 +303,24 @@ final class LocalSqlThriftService implements TCLIService.Iface {
         // filtering on it would return nothing, so only prefilter when it is
         // a plain name and fall back to pattern matching otherwise.
         List<List<Object>> rows = new ArrayList<>();
-        for (Catalog.Table t : catalogService.catalog().listTables(filterDatabase(schema))) {
-            String dbName = t.database();
-            if (schema != null && !schema.isEmpty() && !matches(dbName, schema)) continue;
-            if (tablePattern != null && !tablePattern.isEmpty()
-                    && !matches(t.tableName(), tablePattern)) continue;
-            rows.add(nullableRow("spark_catalog", dbName, t.tableName(),
-                    "VIEW".equalsIgnoreCase(t.tableType()) ? "VIEW" : "TABLE",
-                    t.comment(), null, null, null, null, null));
+        List<String> typeFilter = req.getTableTypes();
+        synchronized (pipeline) {
+            for (Catalog.Table t : catalogService.catalog().listTables(filterDatabase(schema))) {
+                String dbName = t.database();
+                if (schema != null && !schema.isEmpty() && !matches(dbName, schema)) continue;
+                if (tablePattern != null && !tablePattern.isEmpty()
+                        && !matches(t.tableName(), tablePattern)) continue;
+                String tableType = "VIEW".equalsIgnoreCase(t.tableType()) ? "VIEW" : "TABLE";
+                if (typeFilter != null && !typeFilter.isEmpty()
+                        && typeFilter.stream().noneMatch(type -> type.equalsIgnoreCase(tableType))) continue;
+                rows.add(nullableRow("spark_catalog", dbName, t.tableName(), tableType,
+                        t.comment(), null, null, null, null, null));
+            }
         }
         TOperationHandle h = newHandle(TOperationType.GET_TABLES, true);
-        operations.put(guid(h), new OperationState(h, stringMetas("TABLE_CAT", "TABLE_SCHEM", "TABLE_NAME", "TABLE_TYPE", "REMARKS",
+        recordOperation(h, stringMetas("TABLE_CAT", "TABLE_SCHEM", "TABLE_NAME", "TABLE_TYPE", "REMARKS",
                         "TYPE_NAME", "SELF_REFERENCING_COL_NAME", "REF_GENERATION"),
-                rows, false));
+                rows, null, req.getSessionHandle());
         TGetTablesResp r = new TGetTablesResp(ok());
         r.setOperationHandle(h);
         return r;
@@ -274,8 +329,8 @@ final class LocalSqlThriftService implements TCLIService.Iface {
     @Override
     public TGetTableTypesResp GetTableTypes(TGetTableTypesReq req) {
         TOperationHandle h = newHandle(TOperationType.GET_TABLE_TYPES, true);
-        operations.put(guid(h), new OperationState(h, stringMetas("TABLE_TYPE"),
-                List.of(List.of("TABLE")), false));
+        recordOperation(h, stringMetas("TABLE_TYPE"),
+                List.of(List.of("TABLE")), null, req.getSessionHandle());
         TGetTableTypesResp r = new TGetTableTypesResp(ok());
         r.setOperationHandle(h);
         return r;
@@ -290,28 +345,32 @@ final class LocalSqlThriftService implements TCLIService.Iface {
         String columnPattern = req.getColumnName();
         List<List<Object>> rows = new ArrayList<>();
         int pos = 1;
-        for (Catalog.Table t : catalogService.catalog().listTables(filterDatabase(schema))) {
-            String dbName = t.database();
-            if (schema != null && !schema.isEmpty() && !matches(dbName, schema)) continue;
-            if (tablePattern != null && !tablePattern.isEmpty()
-                    && !matches(t.tableName(), tablePattern)) continue;
-            for (Catalog.Column c : t.columns()) {
-                if (columnPattern != null && !columnPattern.isEmpty() && !matches(c.name(), columnPattern)) continue;
-                rows.add(nullableRow("spark_catalog", dbName, t.tableName(), c.name(),
-                        toSqlType(c.type()), typeName(c.type()), Integer.MAX_VALUE, null, null, null,
-                        java.sql.DatabaseMetaData.columnNullable, c.comment(), null, null, null, null,
-                        (long) pos, "YES", null, null, null, null, 0));
-                pos++;
+        synchronized (pipeline) {
+            for (Catalog.Table t : catalogService.catalog().listTables(filterDatabase(schema))) {
+                String dbName = t.database();
+                if (schema != null && !schema.isEmpty() && !matches(dbName, schema)) continue;
+                if (tablePattern != null && !tablePattern.isEmpty()
+                        && !matches(t.tableName(), tablePattern)) continue;
+                for (Catalog.Column c : t.columns()) {
+                    if (columnPattern != null && !columnPattern.isEmpty()
+                            && !matches(c.name(), columnPattern)) continue;
+                    rows.add(nullableRow("spark_catalog", dbName, t.tableName(), c.name(),
+                            toSqlType(c.type()), typeName(c.type()), columnSize(c.type()), null,
+                            decimalDigits(c.type()), null,
+                            java.sql.DatabaseMetaData.columnNullable, c.comment(),
+                            null, null, null, null, (long) pos, "YES", null, null, null, null, 0));
+                    pos++;
+                }
+                pos = 1;
             }
-            pos = 1;
         }
         TOperationHandle h = newHandle(TOperationType.GET_COLUMNS, true);
-        operations.put(guid(h), new OperationState(h, stringMetas("TABLE_CAT", "TABLE_SCHEM", "TABLE_NAME", "COLUMN_NAME", "DATA_TYPE",
+        recordOperation(h, stringMetas("TABLE_CAT", "TABLE_SCHEM", "TABLE_NAME", "COLUMN_NAME", "DATA_TYPE",
                         "TYPE_NAME", "COLUMN_SIZE", "BUFFER_LENGTH", "DECIMAL_DIGITS", "NUM_PREC_RADIX",
                         "NULLABLE", "REMARKS", "COLUMN_DEF", "SQL_DATA_TYPE", "SQL_DATETIME_SUB",
                         "CHAR_OCTET_LENGTH", "ORDINAL_POSITION", "IS_NULLABLE", "SCOPE_CATALOG",
                         "SCOPE_SCHEMA", "SCOPE_TABLE", "SOURCE_DATA_TYPE"),
-                rows, false));
+                rows, null, req.getSessionHandle());
         TGetColumnsResp r = new TGetColumnsResp(ok());
         r.setOperationHandle(h);
         return r;
@@ -337,8 +396,8 @@ final class LocalSqlThriftService implements TCLIService.Iface {
     @Override
     public TGetFunctionsResp GetFunctions(TGetFunctionsReq req) {
         TOperationHandle h = newHandle(TOperationType.GET_FUNCTIONS, true);
-        operations.put(guid(h), new OperationState(h, stringMetas("FUNCTION_CAT", "FUNCTION_SCHEM", "FUNCTION_NAME", "REMARKS", "FUNCTION_TYPE", "SPECIFIC_NAME"),
-                List.of(), false));
+        recordOperation(h, stringMetas("FUNCTION_CAT", "FUNCTION_SCHEM", "FUNCTION_NAME", "REMARKS", "FUNCTION_TYPE", "SPECIFIC_NAME"),
+                List.of(), null, req.getSessionHandle());
         TGetFunctionsResp r = new TGetFunctionsResp(ok());
         r.setOperationHandle(h);
         return r;
@@ -356,33 +415,59 @@ final class LocalSqlThriftService implements TCLIService.Iface {
 
     @Override
     public TGetOperationStatusResp GetOperationStatus(TGetOperationStatusReq req) {
-        OperationState op = operations.get(guid(req.getOperationHandle()));
+        OperationState op = req.isSetOperationHandle()
+                ? operations.get(guid(req.getOperationHandle())) : null;
+        if (op == null) {
+            return new TGetOperationStatusResp(error("Invalid operation handle"));
+        }
+        // Execution is synchronous: once ExecuteStatement returned the
+        // operation is finished — or failed, in which case the client must see
+        // ERROR_STATE with the message instead of a blanket FINISHED.
         TGetOperationStatusResp resp = new TGetOperationStatusResp(ok());
-        resp.setOperationState(TOperationState.FINISHED_STATE);
+        if (op.errorMessage != null) {
+            resp.setOperationState(TOperationState.ERROR_STATE);
+            resp.setErrorMessage(op.errorMessage);
+        } else {
+            resp.setOperationState(TOperationState.FINISHED_STATE);
+        }
         return resp;
     }
 
     @Override
     public TCancelOperationResp CancelOperation(TCancelOperationReq req) {
-        return new TCancelOperationResp(ok());
+        if (!req.isSetOperationHandle()
+                || !operations.containsKey(guid(req.getOperationHandle()))) {
+            return new TCancelOperationResp(error("Invalid operation handle"));
+        }
+        // Statements run synchronously on the shared pipeline, so by the time
+        // a cancel arrives there is nothing left to interrupt. Reporting
+        // success would falsely claim the work was cancelled.
+        return new TCancelOperationResp(error(
+                "CancelOperation is not supported: statements execute synchronously"));
     }
 
     @Override
     public TCloseOperationResp CloseOperation(TCloseOperationReq req) {
-        operations.remove(guid(req.getOperationHandle()));
+        OperationState op = req.isSetOperationHandle()
+                ? operations.remove(guid(req.getOperationHandle())) : null;
+        if (op == null) {
+            return new TCloseOperationResp(error("Invalid operation handle"));
+        }
         return new TCloseOperationResp(ok());
     }
 
     @Override
     public TGetResultSetMetadataResp GetResultSetMetadata(TGetResultSetMetadataReq req) {
-        OperationState op = operations.get(guid(req.getOperationHandle()));
+        OperationState op = req.isSetOperationHandle()
+                ? operations.get(guid(req.getOperationHandle())) : null;
+        if (op == null) {
+            return new TGetResultSetMetadataResp(error("Invalid operation handle"));
+        }
         TGetResultSetMetadataResp resp = new TGetResultSetMetadataResp(ok());
         TTableSchema schema = new TTableSchema();
-        if (op != null) {
-            for (int i = 0; i < op.columns.size(); i++) {
-                schema.addToColumns(new TColumnDesc(op.columns.get(i).name(),
-                        typeDesc(op.columns.get(i)), i));
-            }
+        for (int i = 0; i < op.columns.size(); i++) {
+            schema.addToColumns(new TColumnDesc(op.columns.get(i).name(),
+                    typeDesc(op.columns.get(i)), i));
         }
         resp.setSchema(schema);
         return resp;
@@ -406,7 +491,13 @@ final class LocalSqlThriftService implements TCLIService.Iface {
         // beginning, FETCH_NEXT advances. Clients (IDEA/DBeaver Hive drivers)
         // loop on FETCH_NEXT until an empty batch; without a server-side
         // offset every fetch returned the same head rows and the client
-        // appended duplicates.
+        // appended duplicates. Other orientations (absolute/relative) would
+        // silently behave like NEXT, so they are rejected explicitly.
+        if (req.isSetOrientation() && req.getOrientation() != TFetchOrientation.FETCH_FIRST
+                && req.getOrientation() != TFetchOrientation.FETCH_NEXT) {
+            return new TFetchResultsResp(error(
+                    "Unsupported fetch orientation: " + req.getOrientation()));
+        }
         if (req.getOrientation() == TFetchOrientation.FETCH_FIRST) {
             op.fetchOffset = 0;
         }
@@ -441,7 +532,10 @@ final class LocalSqlThriftService implements TCLIService.Iface {
 
     @Override
     public TGetQueryIdResp GetQueryId(TGetQueryIdReq req) {
-        return new TGetQueryIdResp(UUID.randomUUID().toString());
+        OperationState op = req.getOperationHandle() == null
+                ? null : operations.get(guid(req.getOperationHandle()));
+        // Stable per operation: the same handle always reports the same id.
+        return new TGetQueryIdResp(op != null ? op.queryId : "");
     }
 
     @Override
@@ -639,8 +733,49 @@ final class LocalSqlThriftService implements TCLIService.Iface {
         return td;
     }
 
-    private int toSqlType(io.github.joegxx.localsql.ir.type.DataType t) {
+    /** IR DataType -> JDBC sqlType reported as GetColumns DATA_TYPE. */
+    private static int toSqlType(io.github.joegxx.localsql.ir.type.DataType t) {
+        if (t instanceof io.github.joegxx.localsql.ir.type.BooleanType) return Types.BOOLEAN;
+        if (t instanceof io.github.joegxx.localsql.ir.type.IntegralType i) {
+            return switch (i.bits()) {
+                case 8 -> Types.TINYINT;
+                case 16 -> Types.SMALLINT;
+                case 32 -> Types.INTEGER;
+                default -> Types.BIGINT;
+            };
+        }
+        if (t instanceof io.github.joegxx.localsql.ir.type.FractionalType f) {
+            return f.bits() == 32 ? Types.FLOAT : Types.DOUBLE;
+        }
+        if (t instanceof io.github.joegxx.localsql.ir.type.DecimalType) return Types.DECIMAL;
+        if (t instanceof io.github.joegxx.localsql.ir.type.DateType) return Types.DATE;
+        if (t instanceof io.github.joegxx.localsql.ir.type.TimestampType) return Types.TIMESTAMP;
+        if (t instanceof io.github.joegxx.localsql.ir.type.BinaryType) return Types.VARBINARY;
+        // strings, arrays, maps, structs and unknown kinds report VARCHAR
         return Types.VARCHAR;
+    }
+
+    /** COLUMN_SIZE for GetColumns: precision for numerics, MAX for strings. */
+    private static int columnSize(io.github.joegxx.localsql.ir.type.DataType t) {
+        if (t instanceof io.github.joegxx.localsql.ir.type.DecimalType d) return d.precision();
+        if (t instanceof io.github.joegxx.localsql.ir.type.IntegralType i) {
+            return switch (i.bits()) {
+                case 8 -> 3;
+                case 16 -> 5;
+                case 32 -> 10;
+                case 64 -> 19;
+                default -> 38;
+            };
+        }
+        if (t instanceof io.github.joegxx.localsql.ir.type.FractionalType f) {
+            return f.bits() == 32 ? 7 : 15;
+        }
+        return Integer.MAX_VALUE;
+    }
+
+    /** DECIMAL_DIGITS for GetColumns; null for types without a scale. */
+    private static Integer decimalDigits(io.github.joegxx.localsql.ir.type.DataType t) {
+        return t instanceof io.github.joegxx.localsql.ir.type.DecimalType d ? d.scale() : null;
     }
 
     private boolean matches(String value, String pattern) {

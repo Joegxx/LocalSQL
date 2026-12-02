@@ -230,3 +230,31 @@
 | `reflect` / `java_method` | 仅白名单静态方法(java.lang.Math 的 max/min/abs/sqrt/pow/round/floor/ceil/log/log10/exp);其余明确报错 |
 
 除上表外,未列出的 Spark 函数会在翻译期以 `Unsupported expr: <name>` 明确报错(而不是静默错译);需要时优先考虑 `--function-map` 用户映射或 `--udf-config` Java UDF 扩展。
+
+## `--function-map` 自定义映射
+
+`--function-map <yaml>` 在启动时载入用户函数映射，规则按**源函数名**覆盖内置转换：
+
+```yaml
+functions:
+  # 1:1 改名：my_size(...) -> array_length(...)
+  my_size: array_length
+  # 模板：{N} 替换为第 N 个实参（从 0 开始）
+  next_friday: "date_add({0}, 7)"
+  normalize_phone: "regexp_replace({0}, '[^0-9]', '', 'g')"
+```
+
+模板在载入时编译为受限 IR（`CustomFunctionRules` + `ArgumentPlaceholder`），由 Rewrite 在已绑定 IR 上替换实参；Generator 只序列化结果，不再做字符串替换。自定义规则对该会话的 DQL、INSERT SELECT、CTAS、CREATE VIEW 一致生效，并优先于内置改名/降级（每个源函数只有一个转换归属）。
+
+迁移清单（旧模板 → 新规则）：
+
+| 旧模板写法 | 现状 | 处理 |
+|---|---|---|
+| `target(...)` 具名函数调用、嵌套调用 | 支持 | 直接使用 |
+| `{N}` 位置占位符（允许 `{ 0 }` 空白） | 支持 | 直接使用 |
+| 数字、单/双引号字符串、`NULL`/`TRUE`/`FALSE` 字面量 | 支持 | 直接使用 |
+| `+ - * / % ||`、比较、`AND/OR/NOT`、括号 | 支持 | 直接使用 |
+| `CAST(x AS type)`、`CASE WHEN ...`、子查询、裸列名、其他 SQL 关键字 | 不支持 | 载入即报 `cannot be compiled`，需改写为受限表达式或改用 Java UDF |
+| 模板窗口 (`OVER`) / `DISTINCT` 实参 | 不支持 | 运行期明确拒绝，不静默丢弃 |
+
+不支持的旧配置在启动/载入阶段报错并指出函数名与模板内容，不会退回原始 SQL 透传。

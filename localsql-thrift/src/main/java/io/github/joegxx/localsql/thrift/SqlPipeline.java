@@ -12,7 +12,9 @@ import io.github.joegxx.localsql.ir.statement.DropTable;
 import io.github.joegxx.localsql.ir.statement.Insert;
 import io.github.joegxx.localsql.ir.statement.QueryStatement;
 import io.github.joegxx.localsql.ir.statement.Statement;
+import io.github.joegxx.localsql.ir.validation.ResolutionGate;
 import io.github.joegxx.localsql.parser.SparkSqlParser;
+import io.github.joegxx.localsql.rewrite.CustomFunctionRules;
 import io.github.joegxx.localsql.rewrite.RewriteEngine;
 import io.github.joegxx.localsql.rewrite.UdfProjectionSplitter;
 import io.github.joegxx.localsql.rewrite.UdtfGenerateSplitter;
@@ -40,6 +42,7 @@ final class SqlPipeline {
     private final CatalogService catalogService;
     private final DuckDbExecutor executor;
     private final DuckDbSqlGenerator generator;
+    private final CustomFunctionRules customFunctionRules;
     private final SparkSqlParser parser = new SparkSqlParser();
     private final SparkAstBuilder astBuilder = new SparkAstBuilder();
     private final SemanticAnalyzer analyzer;
@@ -58,6 +61,34 @@ final class SqlPipeline {
      */
     private String sessionDatabase = "default";
 
+    /**
+     * F2 recovery state: latched when a DuckDB transaction ended with an
+     * unknown outcome AND the catalog could not be reloaded from the
+     * committed store. Once latched, every further statement is refused —
+     * metadata consistency can no longer be guaranteed.
+     */
+    private volatile boolean recoveryFailed = false;
+
+    /**
+     * Set by {@link #inTransaction} when an unknown transaction outcome was
+     * healed by reloading the in-memory catalog from the committed store.
+     * Consumed by {@link #inCatalogTransaction}, which must then skip its
+     * snapshot restore: the stale pre-statement snapshot would undo the heal.
+     */
+    private boolean catalogHealedFromStore = false;
+
+    /** Test seam around BEGIN/COMMIT control statements (failure injection). */
+    private TransactionControlHook txHook = sql -> {};
+
+    @FunctionalInterface
+    interface TransactionControlHook {
+        void apply(String sql) throws SQLException;
+    }
+
+    void setTransactionControlHook(TransactionControlHook hook) {
+        this.txHook = hook == null ? sql -> {} : hook;
+    }
+
     SqlPipeline(CatalogService catalogService, DuckDbExecutor executor) {
         this(catalogService, executor, null, null);
     }
@@ -68,15 +99,23 @@ final class SqlPipeline {
 
     SqlPipeline(CatalogService catalogService, DuckDbExecutor executor, UdfSupport udfSupport,
                 DuckDbSqlGenerator generator) {
+        this(catalogService, executor, udfSupport, generator, CustomFunctionRules.empty());
+    }
+
+    SqlPipeline(CatalogService catalogService, DuckDbExecutor executor, UdfSupport udfSupport,
+                DuckDbSqlGenerator generator, CustomFunctionRules customFunctionRules) {
         this.catalogService = catalogService;
         this.executor = executor;
+        java.util.Set<String> udfNames = udfFunctionNames(udfSupport);
         this.analyzer = new SemanticAnalyzer(catalogService.catalog(),
-                io.github.joegxx.localsql.analyzer.BuiltInFunctionCatalog.instance(), false);
+                io.github.joegxx.localsql.analyzer.BuiltInFunctionCatalog.instance(), false, udfNames);
         this.udfSupport = udfSupport;
         this.udfSplitter = udfSupport == null ? null : new UdfProjectionSplitter(udfSupport.registry());
         this.udtfSplitter = udfSupport == null ? null : new UdtfGenerateSplitter(udfSupport.registry());
         this.generator = generator == null ? new DuckDbSqlGenerator() : generator;
-        this.rewriter = new RewriteEngine(reservedFunctionNames(), udtfGeneratorNames());
+        this.customFunctionRules = customFunctionRules == null ? CustomFunctionRules.empty() : customFunctionRules;
+        this.rewriter = new RewriteEngine(reservedFunctionNames(), udtfGeneratorNames(),
+                customFunctionRules);
         // 方言注册表：bundle 的三件套成对注册。SPARK bundle 包装现有组件，行为与
         // 改造前一致；STARROCKS bundle 的 strict analyzer 与方言作用域 rewrite 在 M2 落地。
         StarRocksSqlParser starRocksParser = new StarRocksSqlParser();
@@ -91,8 +130,20 @@ final class SqlPipeline {
                         // of surfacing as DuckDB errors, and the StarRocks-only
                         // function tables apply only to this bundle
                         new SemanticAnalyzer(catalogService.catalog(),
-                                io.github.joegxx.localsql.analyzer.StarRocksFunctionCatalog.instance(), true),
-                        new RewriteEngine(reservedFunctionNames(), udtfGeneratorNames(), true)));
+                                io.github.joegxx.localsql.analyzer.StarRocksFunctionCatalog.instance(), true,
+                                udfNames),
+                        new RewriteEngine(reservedFunctionNames(), udtfGeneratorNames(), true,
+                                customFunctionRules)));
+    }
+
+    /** Registered UDF source names: the analyzer rejects UDF/builtin name clashes (A3). */
+    private static java.util.Set<String> udfFunctionNames(UdfSupport support) {
+        if (support == null) return java.util.Set.of();
+        java.util.Set<String> names = new java.util.HashSet<>();
+        for (var def : support.registry().definitions()) {
+            names.add(def.name().toLowerCase(java.util.Locale.ROOT));
+        }
+        return names;
     }
 
     /** Registered UDTF source names; their LATERAL VIEW generators pass lowering. */
@@ -129,6 +180,11 @@ final class SqlPipeline {
      *                dialects fail loudly instead of silently degrading to SPARK.
      */
     synchronized DuckDbExecutor.QueryResult execute(String sql, String currentDatabase, Dialect dialect) throws SQLException {
+        if (recoveryFailed) {
+            throw new SQLException("Execution blocked: a previous DDL transaction ended with an "
+                    + "unknown outcome and the catalog could not be reloaded from the committed "
+                    + "store. Restart the runtime and reopen the catalog.");
+        }
         DialectRuntime runtime = runtimes.get(dialect);
         if (runtime == null) {
             throw new UnsupportedOperationException(
@@ -142,6 +198,7 @@ final class SqlPipeline {
             // DuckDB SQL without executing — the sandbox's core value
             Relation rel = runtime.analyzer().analyze(q.query(), sessionDatabase);
             rel = runtime.rewriter().rewrite(rel);
+            ResolutionGate.requireResolved(rel);
             String duckSql = generator.generate(rel);
             LOG.info("EXPLAIN translated to DuckDB SQL: {}", duckSql);
             return new DuckDbExecutor.QueryResult(
@@ -151,6 +208,7 @@ final class SqlPipeline {
         if (stmt instanceof QueryStatement q) {
             Relation rel = runtime.analyzer().analyze(q.query(), sessionDatabase);
             rel = runtime.rewriter().rewrite(rel);
+            ResolutionGate.requireResolved(rel);
             if (udtfSplitter != null) {
                 UdtfGenerateSplitter.UdtfPlan udtfPlan = udtfSplitter.trySplit(rel);
                 if (udtfPlan != null) return executeWithUdtf(udtfPlan);
@@ -190,29 +248,130 @@ final class SqlPipeline {
     /**
      * Wrap a DDL statement so the in-memory catalog cannot drift from the
      * physical store: snapshot the committed catalog, run the statement, and
-     * on any failure restore the snapshot. The physical transaction (see
-     * {@link #inTransaction}) rolls DuckDB objects back; this restores the
-     * catalog cache so both layers agree after a failure.
+     * on a known-rolled-back failure restore the snapshot. When the
+     * transaction outcome was unknown and {@link #inTransaction} already
+     * healed the catalog by reloading it from the committed store, the
+     * snapshot restore is skipped — it would overwrite the heal with the
+     * stale pre-statement state.
      */
     private DuckDbExecutor.QueryResult inCatalogTransaction(SqlWork2 work) throws SQLException {
         Catalog snapshot = catalogService.snapshot();
+        catalogHealedFromStore = false; // fresh statement: no heal can carry over
         try {
             return work.run();
         } catch (SQLException e) {
-            catalogService.commitSnapshot(snapshot);
+            restoreSnapshotUnlessHealed(snapshot);
             throw e;
         } catch (RuntimeException e) {
-            catalogService.commitSnapshot(snapshot);
+            restoreSnapshotUnlessHealed(snapshot);
             throw e;
         } catch (Exception e) {
-            catalogService.commitSnapshot(snapshot);
+            restoreSnapshotUnlessHealed(snapshot);
             throw new SQLException(e.getMessage(), e);
         }
+    }
+
+    private void restoreSnapshotUnlessHealed(Catalog snapshot) {
+        if (catalogHealedFromStore) {
+            catalogHealedFromStore = false;
+            return;
+        }
+        catalogService.commitSnapshot(snapshot);
     }
 
     @FunctionalInterface
     private interface SqlWork {
         void run() throws Exception;
+    }
+
+    /**
+     * Run physical DuckDB statements together with catalog-store writes inside
+     * one DuckDB transaction: a mid-sequence failure rolls back both the
+     * physical objects and the persisted metadata, so they cannot drift apart.
+     *
+     * F2 outcome handling distinguishes two failure shapes:
+     * <ul>
+     * <li>Known rolled back — the work failed (or COMMIT was rejected) while
+     *     the transaction was still open and ROLLBACK succeeded. The caller
+     *     restores its pre-statement catalog snapshot; physical, store and
+     *     memory agree.</li>
+     * <li>Unknown outcome — COMMIT failed after the transaction was already
+     *     gone (committed-or-aborted cannot be told apart), or ROLLBACK itself
+     *     was impossible. Physical objects, catalog store and runtime store
+     *     share the same DuckDB transaction, so the committed store is the
+     *     only trustworthy view: the in-memory catalog is reloaded from it.
+     *     If the reload fails, a latch blocks all further execution rather
+     *     than running on unverifiable metadata.</li>
+     * </ul>
+     */
+    private void inTransaction(SqlWork work) throws SQLException {
+        tx("BEGIN");
+        Exception failure = null;
+        try {
+            work.run();
+        } catch (Exception e) {
+            failure = e;
+        }
+        if (failure == null) {
+            try {
+                tx("COMMIT");
+                return;
+            } catch (Exception commitFailure) {
+                if (rollbackActive()) throw asSql(commitFailure);
+                throw unknownOutcome(commitFailure);
+            }
+        }
+        if (rollbackActive()) throw asSql(failure);
+        throw unknownOutcome(failure);
+    }
+
+    /** Transaction-control statement, routed through the failure-injection seam. */
+    private void tx(String sql) throws SQLException {
+        txHook.apply(sql);
+        executor.run(sql);
+    }
+
+    /** Probe: true when ROLLBACK ran, i.e. the transaction is known to be rolled back. */
+    private boolean rollbackActive() {
+        try {
+            executor.run("ROLLBACK");
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static SQLException asSql(Exception e) throws SQLException {
+        if (e instanceof SQLException se) throw se;
+        if (e instanceof RuntimeException re) throw re;
+        throw new SQLException(e.getMessage(), e);
+    }
+
+    /**
+     * F2: the DuckDB transaction ended with an unknown outcome. Reload the
+     * in-memory catalog from the committed store (all three layers moved in
+     * one transaction, so the store reflects whichever outcome actually
+     * landed). Memory-only mode has no store to reload from; the caller's
+     * pre-statement snapshot is the best available committed state. A failed
+     * reload latches {@link #recoveryFailed} and blocks further execution.
+     */
+    private SQLException unknownOutcome(Exception cause) {
+        if (catalogService.store() != null) {
+            try {
+                catalogService.reloadFromStore();
+                catalogHealedFromStore = true;
+                return new SQLException("Transaction outcome unknown (commit failed or rollback "
+                        + "unavailable); catalog reloaded from the committed store: "
+                        + cause.getMessage(), cause);
+            } catch (Exception reloadFailure) {
+                recoveryFailed = true;
+                return new SQLException("Transaction outcome unknown and reload from the committed "
+                        + "store failed; execution is blocked (" + reloadFailure.getMessage()
+                        + "): " + cause.getMessage(), reloadFailure);
+            }
+        }
+        return new SQLException("Transaction outcome unknown (commit failed or rollback "
+                + "unavailable): " + cause.getMessage(), cause);
     }
 
     /**
@@ -225,10 +384,10 @@ final class SqlPipeline {
     /**
      * Function source names excluded from rewrite-phase renaming: UDF names
      * (resolved by the UDF splitters against the registry) and custom
-     * function-map renames/templates (generator-owned conversion, A1.3).
+     * function-map rules (rewrite-owned conversion, A1.3).
      */
     private java.util.Set<String> reservedFunctionNames() {
-        java.util.Set<String> reserved = new java.util.HashSet<>(generator.customFunctionNames());
+        java.util.Set<String> reserved = new java.util.HashSet<>(customFunctionRules.names());
         if (udfSupport != null) {
             for (var def : udfSupport.registry().definitions()) {
                 reserved.add(def.name().toLowerCase(java.util.Locale.ROOT));
@@ -241,6 +400,7 @@ final class SqlPipeline {
         String stage1Sql = generator.generate(plan.stage1());
         LOG.info("UDTF stage-1 SQL: {}", stage1Sql);
         DuckDbExecutor.QueryResult stage1 = executor.execute(stage1Sql);
+        String tempName = null;
         try {
             io.github.joegxx.localsql.udf.api.UdfBatch input = sliceRows(stage1, plan.argIndexes());
             io.github.joegxx.localsql.udf.api.UdtfResult out =
@@ -259,7 +419,7 @@ final class SqlPipeline {
                     throw new SQLException("Duplicate column name in LATERAL VIEW result: " + n);
                 }
             }
-            String tempName = "__udtf_tmp_" + udtfTempTableCounter.incrementAndGet();
+            tempName = "__udtf_tmp_" + udtfTempTableCounter.incrementAndGet();
             createUdtfTempTable(tempName, tempCols, stage1, stage1Sql, out);
             insertUdtfRows(tempName, plan.sourceNames().size(), stage1, out);
 
@@ -272,6 +432,14 @@ final class SqlPipeline {
             throw e;
         } catch (Exception e) {
             throw new SQLException("UDTF execution failed: " + e.getMessage(), e);
+        } finally {
+            if (tempName != null) {
+                try {
+                    executor.run("DROP TABLE IF EXISTS " + DuckDbSqlGenerator.quote(tempName));
+                } catch (SQLException e) {
+                    LOG.warn("Failed to drop UDTF temp table {}: {}", tempName, e.getMessage());
+                }
+            }
         }
     }
 
@@ -398,29 +566,6 @@ final class SqlPipeline {
         return out;
     }
 
-    /**
-     * Run physical DuckDB statements together with catalog-store writes inside
-     * one DuckDB transaction: a mid-sequence failure rolls back both the
-     * physical objects and the persisted metadata, so they cannot drift apart
-     * (previously a failed multi-column ALTER or a store failure after a
-     * physical RENAME left the two layers inconsistent). In-memory catalog
-     * mutations are not rolled back — they heal on the next store reload; the
-     * pipeline is synchronized, so no other statement observes the intermediate
-     * state.
-     */
-    private void inTransaction(SqlWork work) throws SQLException {
-        executor.run("BEGIN");
-        try {
-            work.run();
-            executor.run("COMMIT");
-        } catch (Exception e) {
-            try { executor.run("ROLLBACK"); } catch (Exception ignored) {}
-            if (e instanceof SQLException se) throw se;
-            if (e instanceof RuntimeException re) throw re;
-            throw new SQLException(e.getMessage(), e);
-        }
-    }
-
     private DuckDbExecutor.QueryResult executeDrop(DropTable dr)
             throws SQLException {
         String db = databaseOf(dr.tableName());
@@ -455,6 +600,7 @@ final class SqlPipeline {
         Insert i = (Insert) analyzer.analyze(stmt, sessionDatabase);
         // rewrite returns a new tree; the original must not be reused
         i = new Insert(i.tableName(), i.overwrite(), i.columns(), rewriter.rewrite(i.query()));
+        ResolutionGate.requireResolved(i.query());
         String bareTable = i.tableName().get(i.tableName().size() - 1);
         String schema = physSchemaOf(databaseOf(i.tableName()), bareTable);
         String table = physRef(schema, bareTable);
@@ -542,6 +688,7 @@ final class SqlPipeline {
             // which does its own analyze+rewrite exactly once.)
             final CreateTable rewrittenCt = new CreateTable(ct.tableName(), ct.ifNotExists(), ct.columns(),
                     rewriter.rewrite(ct.query()), ct.likeSource(), ct.partitionColumnNames());
+            ResolutionGate.requireResolved(rewrittenCt.query());
             final String createSqlAs = generator.generateCreateTableAs(rewrittenCt, schema);
             inTransaction(() -> {
                 executor.run(createSqlAs);
@@ -584,6 +731,7 @@ final class SqlPipeline {
         final CreateView rewrittenCv = new CreateView(cv.tableName(), cv.orReplace(), cv.ifNotExists(),
                 rewriter.rewrite(cv.query()));
         final String schema = existing == null ? targetSchema(db) : existing.physicalSchema();
+        ResolutionGate.requireResolved(rewrittenCv.query());
         final String createSql = generator.generateCreateView(rewrittenCv, schema);
         final boolean replacing = existing != null;
         inTransaction(() -> {

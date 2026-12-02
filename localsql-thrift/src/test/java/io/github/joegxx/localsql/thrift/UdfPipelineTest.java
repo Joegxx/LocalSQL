@@ -84,6 +84,20 @@ class UdfPipelineTest {
     }
 
     @Test
+    void unusedUdfConfigurationDoesNotChangePlainQueries() throws Exception {
+        var star = server.executeSparkSql("SELECT * FROM t ORDER BY id");
+        assertEquals(List.of("id", "name"), star.columns());
+        assertEquals(3, star.rows().size());
+        assertEquals(List.of("1", "alice"), stringify(star.rows().get(0)));
+
+        var cte = server.executeSparkSql(
+                "WITH x AS (SELECT id, name FROM t) SELECT name FROM x ORDER BY id DESC LIMIT 2");
+        assertEquals(2, cte.rows().size());
+        assertEquals("carol", cte.rows().get(0).get(0));
+        assertEquals("bob", cte.rows().get(1).get(0));
+    }
+
+    @Test
     void rejectsUdfInsideWherePredicate() {
         UnsupportedOperationException e = assertThrows(UnsupportedOperationException.class,
                 () -> server.executeSparkSql("SELECT id FROM t WHERE test_upper(name) = 'X'"));

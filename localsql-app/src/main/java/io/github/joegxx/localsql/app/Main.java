@@ -64,10 +64,11 @@ public final class Main {
                     config.registry().definitions().size(), udfConfigPath, udfGatewayMode, config.timeoutMillis());
         }
 
-        io.github.joegxx.localsql.duckdb.DuckDbSqlGenerator generator = null;
+        io.github.joegxx.localsql.rewrite.CustomFunctionRules customFunctionRules =
+                io.github.joegxx.localsql.rewrite.CustomFunctionRules.empty();
         if (functionMapPath != null) {
             var fm = FunctionMapLoader.load(Paths.get(functionMapPath));
-            generator = new io.github.joegxx.localsql.duckdb.DuckDbSqlGenerator(fm.renames(), fm.templates());
+            customFunctionRules = fm.rules();
             LOG.info("Loaded {} function mappings ({} renames, {} templates) from {}",
                     fm.renames().size() + fm.templates().size(), fm.renames().size(),
                     fm.templates().size(), functionMapPath);
@@ -91,7 +92,7 @@ public final class Main {
                             "unqualified names will fail until USE switches the session",
                             schema, load, catalog.catalog().listDatabases());
                 }
-                ThriftServer server = new ThriftServer(catalog, executor, schema, support, generator);
+                ThriftServer server = new ThriftServer(catalog, executor, schema, support, customFunctionRules);
                 server.start(port);
                 LOG.info("Loaded {} from {} (default schema: {})",
                         tableCount(executor), load, server.defaultDatabase());
@@ -107,7 +108,7 @@ public final class Main {
             registerUsers(catalog, executor);
             registerOrders(catalog, executor);
 
-            ThriftServer server = new ThriftServer(catalog, executor, schema, support, generator);
+            ThriftServer server = new ThriftServer(catalog, executor, schema, support, customFunctionRules);
             server.start(port);
 
             String demo = "SELECT u.name, count(*) AS cnt FROM users u JOIN orders o ON u.id = o.user_id GROUP BY u.name ORDER BY cnt DESC";

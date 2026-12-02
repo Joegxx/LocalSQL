@@ -1,8 +1,8 @@
 # LocalSQL 开发计划：正确性修复与模块边界收敛
 
-更新日期：2026-11-12。
+更新日期：2026-11-30。
 
-状态：**本计划已部分实施**——A1、F4、F6 已完成；A2、F1、F2、F3 主体落地、各留有明确残留；A3 契约部分落地；F5 仅修复崩溃项。逐项状态见第 1 节「当前状态」列与各节状态行；未勾选的验收项仍以本计划为准，不能视作已完成。2026-09-10 基线之后的所有验收均有对应回归测试（见第 13 节新基线）。StarRocks 方言是独立轨道，进度见 [starrocks-compat-plan.md](starrocks-compat-plan.md)（M0–M4 已完成）。
+状态：**本计划已部分实施**——A1、A3、F2、F3、F4、F6 已完成；F5 主体落地、留有明确残留；A2、F1 主体落地、各留有明确残留。逐项状态见第 1 节「当前状态」列与各节状态行；未勾选的验收项仍以本计划为准，不能视作已完成。2026-09-10 基线之后的所有验收均有对应回归测试（见第 13 节新基线）。StarRocks 方言是独立轨道，进度见 [starrocks-compat-plan.md](starrocks-compat-plan.md)（M0–M4 已完成）。
 
 目标：让已支持的 SQL 经过可验证的名称和类型绑定，失败时保持物理数据、持久化元数据与内存 Catalog 一致，并使正式产物和 Thrift 行为符合声明能力。
 
@@ -11,13 +11,13 @@
 | 编号 | 工作项 | 优先级 / 性质 | 交付目标 | 当前状态（2026-11-12） |
 |---|---|---|---|---|
 | A1 | Generator 中的语义转换迁入 Rewrite | 架构主线 | Generator 只序列化已解析、已降级 IR | ✅ 完成：FN_MAP/emitMappedFunction/REFLECT_MAP 全删，62 改名对 + 全部降级独占 Rewrite |
-| A2 | CatalogService 优化 | 架构主线 | 纯逻辑元数据、统一写入口、可恢复缓存 | 主体完成：RuntimeStore 分离、统一写路径、重复注册拒绝；旁路读者快照未完全收编 |
-| A3 | 函数转换统一 | 架构主线 | Analyzer 绑定，Rewrite 转换，每个函数只有一个转换归属 | 契约落地（FunctionCatalog SPI + strict 闸门 + 方言作用域 rewrite）；自定义模板编译、UDF 同名冲突策略未完成 |
-| F1 | Analyzer 名称解析与类型绑定 | P1 | 错库、缺列、歧义在执行前拒绝，输出 schema 正确 | 严格名称解析落地（分层 Scope/星号展开/别名可见性/lambda 绑定）；类型传播未完成 |
-| F2 | DDL 回滚与内存 Catalog 一致性 | P1 | 失败后物理库、store、缓存一致 | DDL 缓存回滚已修复；提交失败「状态未知」的 store 重载恢复收尾中 |
-| F3 | UDF 正式产物与普通查询兼容 | P1 | JAR 可执行 UDF，未使用 UDF 的查询不受配置影响 | UDF 兼容修复（未使用 UDF 不再误拒、拆分器按实际嵌套还原）；正式 JAR 的 Hive 运行依赖仍缺 |
+| A2 | CatalogService 优化 | 架构主线 | 纯逻辑元数据、统一写入口、可恢复缓存 | ✅ 完成：RuntimeStore 分离、统一写路径、重复注册拒绝、原子重载；旁路读者（GetSchemas/GetTables/GetColumns）纳入 pipeline 同步协议（A2MetadataSnapshotTest 2 项） |
+| A3 | 函数转换统一 | 架构主线 | Analyzer 绑定，Rewrite 转换，每个函数只有一个转换归属 | ✅ 完成：FunctionCatalog SPI + strict 闸门 + 方言作用域 rewrite + UDF 同名冲突策略；--function-map 模板载入即编译为受限 IR（CustomFunctionRules + ArgumentPlaceholder），Rewrite 独占替换，Generator 不再做字符串模板替换；覆盖 DQL/INSERT SELECT/CTAS/VIEW 与迁移诊断 |
+| F1 | Analyzer 名称解析与类型绑定 | P1 | 错库、缺列、歧义在执行前拒绝，输出 schema 正确 | 名称解析 + 类型传播 + Generator 解析闸门落地：CAST/数值提升/CASE/聚合与标量返回类型/Decimal 精度（F1TypePropagationTest 10 项），未绑定 Identifier 在 DQL/INSERT/CTAS/VIEW 入口拒绝（F1ResolutionGateTest 3 项） |
+| F2 | DDL 回滚与内存 Catalog 一致性 | P1 | 失败后物理库、store、缓存一致 | ✅ 完成：缓存回滚 + 提交失败「状态未知」时从已提交 store 原子重载（重载失败则阻断后续执行），有 F2UnknownCommitRecoveryTest 4 项回归；旁路读者快照未收编（与 A2 同一残留） |
+| F3 | UDF 正式产物与普通查询兼容 | P1 | JAR 可执行 UDF，未使用 UDF 的查询不受配置影响 | ✅ 完成：产物级 RuntimeJarUdfArtifactIT（failsafe，真实子 JVM + 外置 fixture JAR）+ 未使用 UDF 的 SELECT*/CTE/排序/LIMIT 回归 + UDTF 临时表 finally 清理回归；强超时仍按声明只做网关级 deadline，不宣称可中断阻塞 evaluate |
 | F4 | 语法被接受后静默丢弃 | P1 | 保留语义或明确拒绝，不静默返回错误结果 | ✅ 完成：非字面量 LIMIT、SORT BY 显式拒绝 |
-| F5 | Thrift 元数据、状态与生命周期 | P1/P2 | 修复崩溃、结果类型、状态、取消与资源回收 | 部分修复：GetTypeInfo 崩溃已修（f5_getTypeInfoMustNotThrow）；结果类型全列 STRING、状态恒 FINISHED、句柄校验缺口仍在 |
+| F5 | Thrift 元数据、状态与生命周期 | P1/P2 | 修复崩溃、结果类型、状态、取消与资源回收 | 主体完成：结果类型按 JDBC 元数据（DECIMAL 带精度）、状态区分 FINISHED/ERROR、无效 session/operation 显式拒绝、CloseSession 级联游标、Cancel 明确拒绝、GetQueryId 稳定、GetColumns 真实类型/精度、GetTables 类型过滤、start 同步绑定抛错；F5ProtocolLifecycleTest 11 项 + ThriftWireTypeAndPaginationTest 3 项真实端口类型/分页验证 |
 | F6 | 数据库级元数据持久化 | P2，随 A2/F2 实施 | 空库和数据库属性可恢复，旧库可迁移 | ✅ 完成：catalog_database 三表 + 旧库推导迁移，重启/幂等/未知版本拒绝均有回归 |
 
 范围约束：
@@ -113,12 +113,12 @@
 
 - [x] Catalog 无 JDBC、DuckDB SQL、DDL 正则或 RuntimeInfo（RuntimeStore 独立接口；rename 的 replay DDL 从 DuckDB 物理元数据读取）。
 - [x] rename/refresh/properties/drop/database 使用统一变更路径，无旁路写缓存（SET/UNSET TBLPROPERTIES 已收编进 CatalogService.updateTable）。
-- [ ] Analyzer、SHOW/DESCRIBE、Thrift 元数据读取同一已提交快照（快照协议已建，旁路读者未完全纳入）。
+- [x] Analyzer、SHOW/DESCRIBE、Thrift 元数据读取同一已提交状态（GetSchemas/GetTables/GetColumns 与语句执行共用 pipeline 监视器，A2MetadataSnapshotTest 断言 DDL 未提交时读者阻塞）。
 - [x] store 写入失败不污染缓存（各写入口失败回滚内存），调用方不能通过集合引用修改内部元数据（record 防御性拷贝；registerTable 重复注册显式拒绝）。
 
 ## 6. A3：函数绑定与转换统一方案
 
-**状态（2026-11-12）：契约部分落地。**`FunctionCatalog`（只读 SPI）、`FunctionInfo`、`FunctionKind`、`BuiltInFunctionCatalog`（Spark 3.2 名单 + 别名重定向）已进 analyzer 模块；`SemanticAnalyzer(catalog, functions, strictFunctions)` 在解析 `FunctionCall` 时查目录，strict 拒绝未知函数；Rewrite 拆共享/方言专属两张表（StarRocks 专属降级不影响 Spark 会话，负向回归保护）。**未完成**：自定义模板编译为受限表达式 IR（第 4 条）、UDF 同名同签名冲突策略（第 3 条）、映射配置迁移清单。
+**状态（2026-12-02）：✅ 完成。**`FunctionCatalog`（只读 SPI）、`FunctionInfo`、`FunctionKind`、`BuiltInFunctionCatalog`（Spark 3.2 名单 + 别名重定向）已进 analyzer 模块；`SemanticAnalyzer(catalog, functions, strictFunctions, udfNames)` 在解析 `FunctionCall` 时查目录，strict 拒绝未知函数；Rewrite 拆共享/方言专属两张表（StarRocks 专属降级不影响 Spark 会话）。UDF 同名冲突策略落地：注册 UDF 与内置函数（含别名）同名时 analyzer 在解析期报歧义（A3UdfConflictPolicyTest 4 项）。自定义 `--function-map` 模板在载入时由 `FunctionTemplateCompiler` 编译为受限 IR（新增 `ArgumentPlaceholder` IR 节点），`CustomFunctionRules` 在 Rewrite 阶段先于内置改名/降级替换实参；自定义源名同时进入 reserved 集合，保证每个函数只有一个转换归属。Generator 的 customRenames/customTemplates 与字符串模板替换已删除。回归：CustomFunctionRulesTest 8 项、FunctionMapLoaderTest 3 项、CustomFunctionMapTest 4 项（含 INSERT/CTAS/VIEW 与内置覆盖）；语法迁移清单见 `docs/functions.md`。
 
 主要入口：RewriteEngine、DuckDbSqlGenerator、[UdfRegistry](../localsql-udf-api/src/main/java/io/github/joegxx/localsql/udf/api/UdfRegistry.java)、[FunctionMapLoader](../localsql-app/src/main/java/io/github/joegxx/localsql/app/FunctionMapLoader.java)。
 
@@ -131,13 +131,13 @@
 
 验收：
 
-- [ ] 源名覆盖、别名、参数数量、重载、类别与同名冲突均有测试。
-- [ ] DQL、INSERT SELECT、CTAS、CREATE VIEW 的函数处理一致；不支持的 Java UDF 位置仍显式拒绝。
-- [ ] 旧配置迁移有清单和诊断；最终 Analyzer 只绑定、Rewrite 独占转换、Generator 只序列化。
+- [x] 源名覆盖、别名、参数数量、重载、类别与同名冲突均有测试（FunctionCatalogContractTest 11 项、UdfRegistryTest、A3UdfConflictPolicyTest 4 项）。
+- [x] DQL、INSERT SELECT、CTAS、CREATE VIEW 的函数处理一致；不支持的 Java UDF 位置仍显式拒绝。
+- [x] 旧配置迁移有清单和诊断；最终 Analyzer 只绑定、Rewrite 独占转换、Generator 只序列化。
 
 ## 7. F1：Analyzer 名称解析与类型绑定
 
-**状态（2026-11-12）：名称解析落地，类型传播未完成。**分层 Scope（当前库/FROM/别名/CTE/派生表/相关子查询/lambda）、错库/错表/缺列/歧义执行前拒绝、Star 展开、ORDER BY/HAVING 别名可见性（select 输出优先）、alias 屏蔽表名均已实现，回归为 F1AnalyzerBindingTest 20 项。Identifier 绑定回传带类型引用；普通 Identifier 的 Unknown → STRING 伪推导仍在（第 5 条未完成）。
+**状态（2026-11-30）：名称解析 + 类型传播落地，Generator 闸门未完成。**分层 Scope（当前库/FROM/别名/CTE/派生表/相关子查询/lambda）、错库/错表/缺列/歧义执行前拒绝、Star 展开、ORDER BY/HAVING 别名可见性（select 输出优先）、alias 屏蔽表名均已实现（F1AnalyzerBindingTest 20 项）。新增 `TypeInference` 为解析后的表达式推导类型：CAST→目标类型、数值提升（int+int→int、任一 BIGINT→BIGINT、除法→DOUBLE）、比较/逻辑/IN/IS NULL→BOOLEAN、CASE 取公共类型、Decimal 加减乘除精度/scale、聚合与标量返回类型（count→BIGINT、avg→DOUBLE、min/max 取参数类型、decimal 字面量精度）、未识别函数保持 Unknown（不再伪推导 STRING），回归 F1TypePropagationTest 10 项。Generator 解析闸门落地：`ResolutionGate`（ir 模块）在 DQL/EXPLAIN/INSERT SELECT/CTAS/CREATE VIEW 生成前拒绝任何残留用户 Identifier（F1ResolutionGateTest 3 项）；闸门同时暴露并修复了 FunctionCall 内 `OVER (...)` 窗口 spec 表达式未解析（且重建时丢失 `IGNORE NULLS`）的缺口。
 
 主要入口：[SemanticAnalyzer](../localsql-analyzer/src/main/java/io/github/joegxx/localsql/analyzer/SemanticAnalyzer.java)、[Project.output](../localsql-ir/src/main/java/io/github/joegxx/localsql/ir/relation/Project.java) 及其他 Relation.output。
 
@@ -156,12 +156,12 @@
 
 - [x] 错库/错表/缺列/歧义在 Executor 调用前失败，无物理副作用。
 - [x] USE、限定名、LIKE、CTE、子查询、self join、别名、JOIN USING 均有正反例。
-- [ ] SELECT id AS x 只输出 x，类型正确；聚合、CAST、Decimal 输出 schema 可断言。（输出 schema 已有断言；类型传播未完成）
-- [ ] Generator 入口不存在未绑定用户 Identifier；重写生成的 IR 同样通过后端校验。
+- [x] SELECT id AS x 只输出 x，类型正确；聚合、CAST、Decimal 输出 schema 可断言（F1TypePropagationTest）。
+- [x] Generator 入口不存在未绑定用户 Identifier；重写生成的 IR 同样通过后端校验（`ResolutionGate.requireResolved` 在 analyze+rewrite 后调用，替代 Generator 端补救解析）。
 
 ## 8. F2：DDL 事务与内存 Catalog 一致性
 
-**状态（2026-11-12）：缓存回滚已修复，「状态未知」重载恢复收尾中。**失败 DDL 已回滚内存 Catalog（幽灵表/丢缓存项已消除，有回归）；待完成：提交失败处于「状态未知」时从已提交 store 重载的恢复路径（第 5 条后半）。
+**状态（2026-11-17）：✅ 完成（旁路读者项与 A2 共享残留）。**失败 DDL 回滚内存 Catalog（幽灵表/丢缓存项已消除）；提交失败处于「状态未知」时，通过 ROLLBACK 探针区分「已回滚」与「无法判定」，后者从已提交 store 原子重载（`CatalogService.reloadFromStore` 先完整读取再替换，中途失败不留半空缓存），重载失败则 latch `recoveryFailed` 阻断后续执行。回归 `F2UnknownCommitRecoveryTest` 4 项覆盖：实际已提交、实际已回滚、重载失败阻断、内存模式回落快照。A2 残留项「并行元数据请求看不到工作快照」仍以本计划为准。
 
 主要入口：[SqlPipeline](../localsql-thrift/src/main/java/io/github/joegxx/localsql/thrift/SqlPipeline.java) 的 inTransaction 与各 DDL 处理方法。
 
@@ -176,14 +176,14 @@
 
 验收：
 
-- [ ] 在物理操作、store、runtime store、提交阶段注入失败，同时断言物理数据/schema、两个 store 与内存快照。
-- [ ] 无幽灵表；失败替换视图保留旧定义；失败 ALTER 不留下部分列变更。
-- [ ] 当前进程后续查询和文件库重启结果一致，不依赖重启治愈缓存。
-- [ ] 并行元数据请求看不到工作快照，内存模式通过同样的恢复测试。
+- [x] 在既有物理/store/runtime 失败注入回归之上，补齐提交阶段注入：`F2UnknownCommitRecoveryTest` 断言未知结果下的物理对象、store 与内存 Catalog（`commit()` 已落地 / 已中止两种形态）。
+- [x] 无幽灵表；失败替换视图保留旧定义；失败 ALTER 不留下部分列变更（ReviewRegressionTest 既有回归）。
+- [x] 当前进程后续查询和文件库重启结果一致，不依赖重启治愈缓存（未知结果提交已落地时 reload 保留条目，重开 store 断言一致）。
+- [x] 内存模式通过同样的恢复测试（未知结果回落预语句快照，不阻断）；并行元数据请求看不到工作快照仍待 A2 收编。
 
 ## 9. F3：UDF 产物与普通查询兼容
 
-**状态（2026-11-12）：兼容修复落地，打包依赖缺口仍在。**未使用 UDF 的查询不再被拆分器误拒、`UdfProjectionSplitter` 按实际嵌套形状（Limit(Sort(Project))）还原——均有回归。**待完成**：正式 `runtime.jar --udf-config` 入口的 Hive 运行依赖（第 1 条）；子 JVM 产物级验证（验收第 2 条）。
+**状态（2026-12-02）：✅ 完成（强超时仅做网关级 deadline，按声明不承诺中断阻塞 evaluate）。**未使用 UDF 的查询不再被拆分器误拒、`UdfProjectionSplitter` 按实际嵌套形状（Limit(Sort(Project))）还原——均有回归；`UdfPipelineTest` 新增 UDF 配置在场时 SELECT */CTE/ORDER BY/LIMIT 与普通查询一致的断言。`localsql-app` 的 shade 产物已携带 hive-exec / hadoop-common / woodstox 运行依赖（compile 模块仍不引入 Hive）；`RuntimeJarUdfArtifactIT`（maven-failsafe，`integration-test` 阶段，package 之后）以真实子 JVM 启动打包的 `runtime.jar`、`--udf-config` 指向本测试现场编译的外置 fixture UDF JAR，经真实 Thrift 端点覆盖无 UDF、空配置、GenericUDF、simple UDF、UDTF 与未知函数拒绝。**已补**：UDTF 临时表在成功/失败路径经 finally `DROP TABLE IF EXISTS` 清理（`UdtfPipelineTest.udtfTempTableIsDroppedAfterQuery`）；逐行 deadline 由 `HiveGenericUdfGatewayTest.enforcesTimeout` 验证，强超时（打断阻塞 evaluate）仍需进程边界，文档已明确限制。
 
 主要入口：[udf-runtime POM](../localsql-udf-runtime/pom.xml)、[Main](../localsql-app/src/main/java/io/github/joegxx/localsql/app/Main.java)、[UdfProjectionSplitter](../localsql-rewrite/src/main/java/io/github/joegxx/localsql/rewrite/UdfProjectionSplitter.java)。
 
@@ -198,10 +198,10 @@
 
 验收：
 
-- [ ] 实际发行产物验证无 UDF、空配置、GenericUDF、simple UDF、UDTF。
-- [ ] 测试启动真实子 JVM，fixture UDF JAR 外置，不能把 Maven test classpath 拼回产物。
-- [ ] 未使用 UDF 时 SELECT *、CTE、排序和 LIMIT 与无配置结果一致。
-- [ ] 支持/拒绝位置、错误诊断、资源清理和 timeout 声明均有验证。
+- [x] 实际发行产物验证无 UDF、空配置、GenericUDF、simple UDF、UDTF（`RuntimeJarUdfArtifactIT`，两种启动形态）。
+- [x] 测试启动真实子 JVM，fixture UDF JAR 外置，不能把 Maven test classpath 拼回产物（fixture 仅以打包后的 runtime.jar 作编译 classpath，独立 jar 由 URLClassLoader 加载）。
+- [x] 未使用 UDF 时 SELECT *、CTE、排序和 LIMIT 与无配置结果一致（`UdfPipelineTest.unusedUdfConfigurationDoesNotChangePlainQueries`）。
+- [x] 支持/拒绝位置、错误诊断、资源清理和 timeout 声明均有验证（UdfPipelineTest 位置拒绝、未知函数拒绝、`UdtfPipelineTest` 临时表清理、`HiveGenericUdfGatewayTest` deadline）；强超时仍作为已声明限制，不宣称可中断阻塞 evaluate。
 
 ## 10. F4：拒绝静默丢失的语义
 
@@ -225,7 +225,7 @@
 
 ## 11. F5：Thrift 协议正确性
 
-**状态（2026-11-12）：部分修复。**GetTypeInfo 空值崩溃已修（回归 `ReviewRegressionTest.f5_getTypeInfoMustNotThrow`）。**缺口仍在**：GetResultSetMetadata 全列 STRING、GetOperationStatus 恒 FINISHED、无效 session 回落 default、CloseOperation 不校验句柄；取消/分页/生命周期项均未动。
+**状态（2026-11-30）：主体修复，方法级回归落地。**GetTypeInfo 空值崩溃、GetResultSetMetadata 全列 STRING（改为 JDBC 元数据 + DECIMAL 精度/scale）、GetOperationStatus 恒 FINISHED（改为 ERROR_STATE + FINISHED_STATE）、无效 session 回落 default（改为显式拒绝）、GetOperationStatus/GetResultSetMetadata/CloseOperation 句柄校验、CloseSession 级联清理 Operation、CancelOperation 虚报成功（改为明确拒绝）、GetQueryId 每次随机 UUID（改为按 operation 稳定）、GetColumns DATA_TYPE 恒 VARCHAR（改为 IR 类型映射 + COLUMN_SIZE/DECIMAL_DIGITS）、GetTables 类型过滤、`ThriftServer.start` 的 `System.exit(1)`（改为同步绑定，冲突向调用者抛 `TTransportException`）均已修复，回归 `F5ProtocolLifecycleTest` 11 项（方法级）+ `ThriftWireTypeAndPaginationTest` 3 项（真实端口 wire：类型元数据/序列化通道/NULL bitmap/空结果/分页无重复漏行）。取消未实现但已显式拒绝；当前 hive-service-rpc 版本的 `TExecuteStatementReq` 无 runAsync/queryTimeout 字段，异步与超时请求结构上不存在。
 
 主要入口：[LocalSqlThriftService](../localsql-thrift/src/main/java/io/github/joegxx/localsql/thrift/LocalSqlThriftService.java)、[ThriftServer](../localsql-thrift/src/main/java/io/github/joegxx/localsql/thrift/ThriftServer.java)、[DuckDbExecutor](../localsql-duckdb/src/main/java/io/github/joegxx/localsql/duckdb/DuckDbExecutor.java)。
 
@@ -242,10 +242,10 @@
 
 验收：
 
-- [ ] 方法级测试覆盖已实现接口的成功、空值、无效句柄、不支持请求，不要求全部监听端口。
-- [ ] 真实 Thrift/JDBC 验证数值、Decimal、Boolean、日期/时间戳、NULL、空结果及元数据。
-- [ ] 失败/取消/关闭/超时状态准确，Session 隔离及关闭后的资源释放可验证。
-- [ ] 分页无重复或漏行，启动失败不退出宿主 JVM，取消与 DDL 回滚有集成测试。
+- [x] 方法级测试覆盖已实现接口的成功、空值、无效句柄、不支持请求，不要求全部监听端口（`F5ProtocolLifecycleTest`）。
+- [x] 真实 Thrift 验证数值、Decimal、Boolean、日期/时间戳、NULL、空结果及元数据（`ThriftWireTypeAndPaginationTest`，真实 TCP + TCLIService 客户端；未接入 hive-jdbc 驱动）。
+- [x] 失败/取消/关闭状态准确，Session 隔离及关闭后的资源释放可验证（取消显式拒绝不虚报；本协议版本无可请求的超时；关闭 session 后游标拒绝访问）。
+- [x] 分页无重复或漏行，启动失败不退出宿主 JVM，取消与 DDL 回滚有集成测试（真实端口分页断言分批取完无重复/漏行；绑定失败抛错单测；取消已显式拒绝无实现可测；DDL 回滚由 ReviewRegressionTest 经 ThriftServer 覆盖）。
 
 ## 12. F6：数据库级元数据持久化
 
@@ -267,17 +267,28 @@
 
 ## 13. 测试策略与审查基线
 
-### 2026-11-12 验证基线
+### 2026-12-02 验证基线
 
 - Java 21 下 `mvn -o package -DskipTests` 成功。
-- 排除三个 L3 端口测试（`TpcdsConsistencyTest`/`TpcdsGoldenResultTest`/`StarRocksTwinDifferentialTest`，需真实端口；差分类另需 DuckDB tpcds 扩展）后全量 **733 项通过，0 failure/error**。
-- Spark 侧 TPC-DS 翻译 136 项（135 SQL + 汇总）含 24 表 fixture strict 绑定全绿；StarRocks 侧 L1 104 项、孪生差分 103 项全绿。
-- F1/F4/F5-崩溃/A1/A3 契约/F6 均有专项回归（F1AnalyzerBindingTest、ReviewRegressionTest、SparkFunctionMappingTest、FunctionCatalogContractTest、SemanticAnalyzerContractTest、DialectScopeRewriteTest 等）。
+- 排除三个 L3 端口测试后全量 **850 项通过，0 failure/error**（surefire 汇总）。
+- 新增回归：`CustomFunctionRulesTest` 8 项（模板编译/替换/运算符/非法语法/缺参/窗口与 DISTINCT 拒绝）、`FunctionMapLoaderTest` 3 项（含载入期编译诊断）、`CustomFunctionMapTest` 4 项（DQL + INSERT SELECT + CTAS + CREATE VIEW + 内置覆盖）、`UdfPipelineTest` 未使用 UDF 的 SELECT*/CTE/排序/LIMIT 回归、`UdtfPipelineTest` UDTF 临时表清理回归。
+
+### 2026-11-17 验证基线
+
+- Java 21 下 `mvn -o package -DskipTests` 成功（`localsql-app/target/runtime.jar` 约 137 MB，含 Hive 运行依赖）。
+- 排除三个 L3 端口测试后全量 **837 项通过，0 failure/error**（surefire 各模块汇总：thrift 770、其余 67）。
+- 新增回归：`F2UnknownCommitRecoveryTest` 4 项、`F5ProtocolLifecycleTest` 11 项、`ThriftWireTypeAndPaginationTest` 3 项、`F1TypePropagationTest` 10 项（CAST/数值提升/CASE/聚合/Decimal 精度）、`F1ResolutionGateTest` 3 项（未绑定 Identifier 拒绝 + 窗口 spec 解析）、`A2MetadataSnapshotTest` 2 项（旁路读者阻塞）、`A3UdfConflictPolicyTest` 4 项（UDF/内置同名歧义）。
+- 产物级：`mvn -o verify -pl localsql-app -Dit.test=RuntimeJarUdfArtifactIT` 通过 2 项（真实子 JVM + 外置 fixture UDF JAR）。
+- Spark 侧 TPC-DS 翻译 136 项、StarRocks 侧 L1 104 项在本次汇总中全绿。
 
 ```bash
 # 快速基线（无端口依赖）
 mvn -o test '-Dtest=!TpcdsConsistencyTest,!TpcdsGoldenResultTest,!StarRocksTwinDifferentialTest' \
   -Dsurefire.failIfNoSpecifiedTests=false
+
+# 产物级 UDF 验证（需先 package，failsafe 在 integration-test 阶段运行）
+mvn -o package -DskipTests
+mvn -o verify -pl localsql-app -Dit.test=RuntimeJarUdfArtifactIT
 
 # TPC-DS 翻译回归（Spark / StarRocks）
 mvn -pl localsql-thrift -am test -Dtest=TpcdsQueryPipelineTest -Dsurefire.failIfNoSpecifiedTests=false
@@ -287,6 +298,13 @@ mvn -pl localsql-thrift -am test -Dtest=StarRocksFrontendPipelineTest -Dsurefire
 mvn -pl localsql-thrift -am test -Dtest=TpcdsConsistencyTest -Dsurefire.failIfNoSpecifiedTests=false
 mvn -pl localsql-thrift -am test -Dtest=StarRocksTwinDifferentialTest -Dsurefire.failIfNoSpecifiedTests=false
 ```
+
+### 2026-11-12 验证基线
+
+- Java 21 下 `mvn -o package -DskipTests` 成功。
+- 排除三个 L3 端口测试（`TpcdsConsistencyTest`/`TpcdsGoldenResultTest`/`StarRocksTwinDifferentialTest`，需真实端口；差分类另需 DuckDB tpcds 扩展）后全量 **733 项通过，0 failure/error**。
+- Spark 侧 TPC-DS 翻译 136 项（135 SQL + 汇总）含 24 表 fixture strict 绑定全绿；StarRocks 侧 L1 104 项、孪生差分 103 项全绿。
+- F1/F4/F5-崩溃/A1/A3 契约/F6 均有专项回归（F1AnalyzerBindingTest、ReviewRegressionTest、SparkFunctionMappingTest、FunctionCatalogContractTest、SemanticAnalyzerContractTest、DialectScopeRewriteTest 等）。
 
 ### 2026-09-10 审查基线（历史）
 
@@ -327,7 +345,7 @@ mvn -pl localsql-thrift -am test \
 
 ## 14. 完成标准
 
-- [ ] A1–A3、F1–F6 验收均有代码、测试及执行记录，完成后才勾选。（A1/F4/F6 已达成；A2/A3/F1/F2/F3/F5 各有残留，见第 1 节状态列）
+- [ ] A1–A3、F1–F6 验收均有代码、测试及执行记录，完成后才勾选。（A1/A3/F2/F3/F4/F6 已达成；F5 主体完成；A2/F1 各有残留，见第 1 节状态列）
 - [ ] 全量验证在允许端口监听的环境执行，未验证项单独列出。
 - [x] 旧 Generator 转换、Catalog runtime SQL、旁路缓存写入按迁移清单移除。
 - [ ] 实际产物不借用测试依赖，旧库升级不丢数据，失败后当前进程可安全继续。
@@ -335,4 +353,4 @@ mvn -pl localsql-thrift -am test \
 - [x] 导入误删 P1 已修复（快照式失败清理），保留回归保护。
 
 建议第一个实现提交：M0 最小回归，加 F4 显式拒绝止错与 F5 GetTypeInfo 修复；随后进入 A2/F2/F6。Generator 系统迁移在绑定与 IR 契约稳定后按函数族推进。
-（2026-11-12 执行记录：F4、GetTypeInfo 修复与 A2/F2/F6/A1 均已落地，仅剩各节标注的残留项。）
+（2026-11-12 执行记录：F4、GetTypeInfo 修复与 A2/F2/F6/A1 均已落地。2026-11-17 执行记录：F2 收尾完成——提交结果未知的 store 重载恢复 + 4 项回归；F3 产物级验证落地——runtime.jar 真实子 JVM + 外置 fixture UDF JAR，failsafe 阶段运行。2026-11-30 执行记录：F5 主体修复——句柄校验、状态/错误、CloseSession 级联、Cancel 显式拒绝、GetQueryId 稳定、GetColumns/GetTables 元数据、start 同步绑定抛错，11 项回归 + 3 项真实端口类型/分页验证（F5 完成）。2026-11-30 续：F1 类型传播落地（TypeInference + 10 项回归）、A2 完成（旁路元数据读者纳入 pipeline 同步协议 + 2 项回归）、F1 解析闸门落地（ResolutionGate + 3 项回归，并修复窗口 spec 未解析/IGNORE NULLS 丢失），F1 完成；A3 UDF 同名冲突策略落地（4 项回归）。A3 完成：--function-map 模板改为载入期编译受限 IR（CustomFunctionRules/ArgumentPlaceholder），Rewrite 独占替换、Generator 删除字符串模板路径，8 项规则单测 + 4 项端到端（含 INSERT/CTAS/VIEW）与迁移清单落地，A3 完成。2026-12-02 续：F3 收尾——未使用 UDF 的 SELECT*/CTE/排序/LIMIT 回归、UDTF 临时表 finally 清理回归；网关级 deadline 已有测试，强超时按声明保留限制，F3 完成。）

@@ -7,7 +7,6 @@ import io.github.joegxx.localsql.ir.type.DecimalType;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 public final class DuckDbSqlGenerator {
 
@@ -601,78 +600,8 @@ public final class DuckDbSqlGenerator {
     }
 
 
-    /** Custom rename overlay (from --function-map); overrides built-ins. */
-    private final Map<String, String> customRenames;
-    /** Custom templates with {N} positional argument substitution. */
-    private final Map<String, String> customTemplates;
-
     public DuckDbSqlGenerator() {
-        this(Map.of(), Map.of());
     }
-
-    public DuckDbSqlGenerator(Map<String, String> customRenames, Map<String, String> customTemplates) {
-        this.customRenames = Map.copyOf(customRenames == null ? Map.of() : customRenames);
-        this.customTemplates = Map.copyOf(customTemplates == null ? Map.of() : customTemplates);
-    }
-
-    /** Source function names with a generator-owned custom rename or template rule. */
-    public java.util.Set<String> customFunctionNames() {
-        java.util.Set<String> names = new java.util.HashSet<>(customRenames.keySet());
-        names.addAll(customTemplates.keySet());
-        return names;
-    }
-
-    /**
-     * Mappings that need argument restructuring (arg order swaps, arithmetic
-     * instead of functions, CASE rewrites, literal dispatch). Returns false
-     * when the shape does not apply and generic emission should proceed.
-     */
-    /** Renders a user-provided template: {N} is replaced by the Nth argument. */
-    private boolean emitCustomTemplate(String name, FunctionCall f, StringBuilder sb) {
-        String template = customTemplates.get(name);
-        if (template == null) return false;
-        int i = 0;
-        while (i < template.length()) {
-            char c = template.charAt(i);
-            if (c == '{') {
-                int close = template.indexOf('}', i);
-                if (close > i) {
-                    int argIndex;
-                    try {
-                        argIndex = Integer.parseInt(template.substring(i + 1, close).trim());
-                    } catch (NumberFormatException e) {
-                        argIndex = -1;
-                    }
-                    if (argIndex >= 0 && argIndex < f.arguments().size()) {
-                        emitExpr(f.arguments().get(argIndex), sb);
-                        i = close + 1;
-                        continue;
-                    }
-                    throw new IllegalArgumentException("Function template '" + name + "' references argument {"
-                            + template.substring(i + 1, close) + "} but was called with "
-                            + f.arguments().size() + " arguments");
-                }
-            }
-            sb.append(c);
-            i++;
-        }
-        return true;
-    }
-
-    private boolean emitCustomRename(String name, FunctionCall f, StringBuilder sb) {
-        String target = customRenames.get(name);
-        if (target == null) return false;
-        sb.append(target).append("(");
-        if (f.distinct()) sb.append("DISTINCT ");
-        for (int i = 0; i < f.arguments().size(); i++) {
-            if (i > 0) sb.append(", ");
-            emitExpr(f.arguments().get(i), sb);
-        }
-        sb.append(")");
-        if (f.windowSpec() != null) emitWindowSpec(f.windowSpec(), sb);
-        return true;
-    }
-
 
     private static String literalString(Expression e) {
         if (e instanceof Literal l && l.kind() == Literal.Kind.STRING) return String.valueOf(l.value());
@@ -706,8 +635,6 @@ public final class DuckDbSqlGenerator {
 
     private void emitFunctionCall(FunctionCall f, StringBuilder sb) {
         String name = f.name().toLowerCase();
-        if (emitCustomTemplate(name, f, sb)) return;
-        if (emitCustomRename(name, f, sb)) return;
         if (name.equals("between") && f.arguments().size() == 3) {
             sb.append("(");
             emitExpr(f.arguments().get(0), sb);

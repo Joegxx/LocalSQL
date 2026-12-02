@@ -41,10 +41,12 @@ public class IrVisitor<R, C> {
         if (expr instanceof Subquery e) return visitSubquery(e, ctx);
         if (expr instanceof ScalarSubquery e) return visitScalarSubquery(e, ctx);
         if (expr instanceof Lambda e) return visitLambda(e, ctx);
+        if (expr instanceof ArgumentPlaceholder e) return visitArgumentPlaceholder(e, ctx);
         return visitNode(expr, ctx);
     }
 
     public R visitLiteral(Literal e, C ctx) { return visitNode(e, ctx); }
+    public R visitArgumentPlaceholder(ArgumentPlaceholder e, C ctx) { return visitNode(e, ctx); }
     public R visitIntervalLiteral(IntervalLiteral e, C ctx) { return visitNode(e, ctx); }
     public R visitIdentifier(Identifier e, C ctx) { return visitNode(e, ctx); }
     public R visitAttributeReference(AttributeReference e, C ctx) { return visitNode(e, ctx); }

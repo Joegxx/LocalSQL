@@ -29,8 +29,17 @@ public final class RewriteEngine {
      *                  Anything else unknown fails loudly at lowering.
      */
     public RewriteEngine(Set<String> reservedFunctionNames, Set<String> udtfNames) {
-        this.functionNames = new FunctionNameRewriter(reservedFunctionNames);
-        this.expressionLowering = new ExpressionLowering(udtfNames);
+        this(reservedFunctionNames, udtfNames, CustomFunctionRules.empty());
+    }
+
+    /**
+     * @param customRules compiled --function-map rules. Their source names
+     *                    are also reserved from built-in renaming so the
+     *                    user rule is the single conversion owner.
+     */
+    public RewriteEngine(Set<String> reservedFunctionNames, Set<String> udtfNames,
+                         CustomFunctionRules customRules) {
+        this(reservedFunctionNames, udtfNames, false, customRules);
     }
 
     /**
@@ -40,8 +49,15 @@ public final class RewriteEngine {
      *                       is frozen at construction time.
      */
     public RewriteEngine(Set<String> reservedFunctionNames, Set<String> udtfNames, boolean starRocksScope) {
-        this.functionNames = new FunctionNameRewriter(reservedFunctionNames, starRocksScope);
-        this.expressionLowering = new ExpressionLowering(udtfNames, starRocksScope);
+        this(reservedFunctionNames, udtfNames, starRocksScope, CustomFunctionRules.empty());
+    }
+
+    public RewriteEngine(Set<String> reservedFunctionNames, Set<String> udtfNames, boolean starRocksScope,
+                         CustomFunctionRules customRules) {
+        Set<String> reserved = new java.util.HashSet<>(reservedFunctionNames == null ? Set.of() : reservedFunctionNames);
+        if (customRules != null) reserved.addAll(customRules.names());
+        this.functionNames = new FunctionNameRewriter(reserved, starRocksScope);
+        this.expressionLowering = new ExpressionLowering(udtfNames, starRocksScope, customRules);
     }
 
     /** Returns the rewritten tree; callers must use the return value. */

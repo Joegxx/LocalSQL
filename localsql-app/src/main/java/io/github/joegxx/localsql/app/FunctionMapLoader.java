@@ -1,5 +1,7 @@
 package io.github.joegxx.localsql.app;
 
+import io.github.joegxx.localsql.rewrite.CustomFunctionRules;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -21,13 +23,15 @@ import java.util.regex.Pattern;
  * </pre>
  *
  * Values containing {N} placeholders become templates; everything else is a
- * plain rename. Custom entries override built-in mappings.
+ * plain rename. Templates are compiled to restricted IR here, at load time;
+ * the rewrite pass applies them and the generator only serializes the result.
  */
 public final class FunctionMapLoader {
 
-    private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\d+\\}");
+    private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\s*\\d+\\s*}");
 
-    public record FunctionMap(Map<String, String> renames, Map<String, String> templates) {}
+    public record FunctionMap(Map<String, String> renames, Map<String, String> templates,
+                              CustomFunctionRules rules) {}
 
     private FunctionMapLoader() {}
 
@@ -50,9 +54,15 @@ public final class FunctionMapLoader {
             if (name.isEmpty() || value.isEmpty()) {
                 throw new IllegalArgumentException("function map entries must be name: mapping: " + file);
             }
-            if (PLACEHOLDER.matcher(value).find()) templates.put(name.toLowerCase(), value);
-            else renames.put(name.toLowerCase(), value);
+            if (PLACEHOLDER.matcher(value).find()) templates.put(name.toLowerCase(java.util.Locale.ROOT), value);
+            else renames.put(name.toLowerCase(java.util.Locale.ROOT), value);
         }
-        return new FunctionMap(renames, templates);
+        CustomFunctionRules rules;
+        try {
+            rules = CustomFunctionRules.compile(renames, templates);
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException("invalid function map " + file + ": " + ex.getMessage(), ex);
+        }
+        return new FunctionMap(renames, templates, rules);
     }
 }

@@ -11,6 +11,7 @@ import io.github.joegxx.localsql.ir.expression.FunctionCall;
 import io.github.joegxx.localsql.ir.relation.Project;
 import io.github.joegxx.localsql.ir.relation.Relation;
 import io.github.joegxx.localsql.parser.SparkSqlParser;
+import io.github.joegxx.localsql.rewrite.CustomFunctionRules;
 import io.github.joegxx.localsql.rewrite.RewriteEngine;
 import io.github.joegxx.localsql.spark.SparkAstBuilder;
 import org.junit.jupiter.api.Test;
@@ -53,8 +54,7 @@ class RewriteRenameContractTest {
     private Relation rewrite(Relation rel) throws Exception {
         try (DuckDbExecutor executor = new DuckDbExecutor()) {
             CatalogStore store = new DuckDbCatalogStore(executor);
-            new RewriteEngine(new DuckDbSqlGenerator().customFunctionNames())
-                    .rewrite(rel);
+            new RewriteEngine().rewrite(rel);
         }
         return rel;
     }
@@ -95,15 +95,15 @@ class RewriteRenameContractTest {
     }
 
     @Test
-    void reservedNamesAreNotRenamed() throws Exception {
-        // a custom rename for a built-in keeps the generator-owned rule: the
-        // rewrite pass skips it and the custom rename applies at emit time
-        DuckDbSqlGenerator custom = new DuckDbSqlGenerator(
+    void customRenameOverridesBuiltinBeforeGeneration() throws Exception {
+        // a custom rename for a built-in is the single conversion owner: the
+        // built-in rewrite is skipped and the custom name lands in the IR
+        CustomFunctionRules rules = CustomFunctionRules.compile(
                 java.util.Map.of("instr", "my_instr"), java.util.Map.of());
         Relation rel = analyze("SELECT instr(a, 'x') FROM t");
-        new RewriteEngine(custom.customFunctionNames()).rewrite(rel);
-        assertEquals("instr", firstCall(rel).name());
-        String sql = custom.generate(rel);
+        rel = new RewriteEngine(rules.names(), java.util.Set.of(), rules).rewrite(rel);
+        assertEquals("my_instr", firstCall(rel).name());
+        String sql = generate(rel);
         assertTrue(sql.contains("my_instr("), sql);
     }
 

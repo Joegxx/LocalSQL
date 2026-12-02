@@ -2,16 +2,17 @@
 
 LocalSQL 是一个本地 SQL Sandbox：用 Spark SQL 3.2.0 语法写查询，翻译后在进程内 DuckDB 上执行，并提供 HiveServer2 Thrift 连接入口。无需部署 Spark/Hadoop/Hive 服务，但不保证任意 Hive JDBC 客户端的全部协议行为或 Spark 语义一致性。
 
-## 当前使用边界（2026-09-11）
+## 当前使用边界（2026-12-02）
 
-- Analyzer 已提供严格的名称解析：不存在的数据库/表、缺失列、歧义引用在执行前拒绝（错库限定名不再落到其他物理表）。函数元数据目录已接入（未知函数在 strict 模式拒绝，默认 lenient 透传）；类型推导仍不完整，函数返回类型来自通用推导而非签名。
-- DDL 失败后物理库与持久化元数据一致，内存 Catalog 由快照恢复；数据库级属性的持久化仍有限。
-- `--import-ddl` 异常清理可能删除其他库的同名物理表，修复前只在可丢弃副本上使用。
-- 正式 `runtime.jar --udf-config ...` 会因缺少 Hive 运行类而失败；测试 classpath 中可用不代表产物可用。注册 UDF/UDTF 不再影响未使用它们的普通查询。
-- Thrift 的类型元数据、状态查询、取消与 Session 清理存在缺口（GetTypeInfo 空值崩溃已修复）；不能把接口方法齐全理解为协议兼容已完成。
+- Analyzer 已提供严格的名称解析：不存在的数据库/表、缺失列、歧义引用在执行前拒绝（错库限定名不再落到其他物理表）。函数元数据目录已接入（未知函数在 strict 模式拒绝，默认 lenient 透传）；类型传播覆盖 CAST/数值提升/CASE/聚合/Decimal，未识别函数保持 Unknown。
+- DDL 失败后物理库、持久化元数据与内存 Catalog 一致；提交结果未知时从已提交 store 原子重载，重载失败会阻断后续执行。数据库级元数据（空库、description/location/properties）已持久化。
+- `--import-ddl` 失败清理只回滚本次导入新建的物理表，不再按裸表名误删其他库对象。
+- 正式 `runtime.jar --udf-config ...` 已携带 Hive 运行依赖，并有真实子 JVM + 外置 fixture UDF JAR 的产物级验证；注册 UDF/UDTF 不影响未使用它们的普通查询。
+- Thrift 已修复方法级崩溃、结果类型、状态、无效句柄、CloseSession 级联与 GetColumns/GetTables 元数据；取消未实现但显式拒绝。不能把接口方法齐全理解为任意 Hive JDBC 客户端完全兼容。
+- `--function-map` 自定义模板在载入时编译为受限 IR，由 Rewrite 独占转换；Generator 只序列化。语法边界见 [functions.md](./functions.md#--function-map-自定义映射)。
 - 保留语法一律明确拒绝（见"显式不支持的特性"），不会静默返回错误结果。
 
-修复方案、实施顺序及验收标准见[开发计划](./development-plan.md)。以下命令是当前入口说明，不代表上述缺陷已经修复。
+修复方案、实施顺序及验收标准见[开发计划](./development-plan.md)。
 
 ## 目录
 

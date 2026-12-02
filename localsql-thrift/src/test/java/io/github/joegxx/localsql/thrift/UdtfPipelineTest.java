@@ -96,6 +96,15 @@ class UdtfPipelineTest {
     }
 
     @Test
+    void udtfTempTableIsDroppedAfterQuery() throws Exception {
+        server.executeSparkSql(
+                "SELECT id, tok FROM svt LATERAL VIEW test_split(tags, ',') t2 AS tok ORDER BY id, tok");
+        var leftovers = executor.execute(
+                "SELECT count(*) FROM duckdb_tables() WHERE table_name LIKE '__udtf_tmp_%'").rows();
+        assertEquals(0L, ((Number) leftovers.get(0).get(0)).longValue());
+    }
+
+    @Test
     void qualifiedViewAliasResolves() throws Exception {
         // The LATERAL VIEW alias (t2) is a valid qualifier for the expanded
         // columns under Spark semantics, and the pipeline now binds it.

@@ -47,8 +47,8 @@ final class ThriftQueryRunner implements AutoCloseable {
         CatalogStore store = new DuckDbCatalogStore(executor);
         CatalogService catalog = new CatalogService(store);
         ThriftServer server = new ThriftServer(catalog, executor);
+        // start() binds synchronously: returning means the socket is listening
         server.start(port);
-        Thread.sleep(800);
         return connect(server, executor, catalog, port, sessionConf);
     }
 

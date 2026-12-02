@@ -28,7 +28,7 @@ public final class CatalogService {
     public CatalogService(CatalogStore store) throws Exception {
         this.store = store;
         this.store.init();
-        loadFromStore();
+        loadInto(catalog);
     }
 
     public Catalog catalog() { return catalog; }
@@ -49,34 +49,40 @@ public final class CatalogService {
         catalog.restoreFrom(snapshot);
     }
 
-    /** Discard in-memory changes and reload the last state persisted in the store. */
+    /**
+     * Discard in-memory changes and reload the last state persisted in the
+     * store. Atomic: the live catalog is replaced only after the store was
+     * read completely, so a mid-reload failure cannot leave a half-cleared
+     * cache behind.
+     */
     public void reloadFromStore() throws Exception {
         if (store == null) {
             catalog.restoreFrom(new Catalog());
             return;
         }
-        catalog.restoreFrom(new Catalog());
-        loadFromStore();
+        Catalog fresh = new Catalog();
+        loadInto(fresh);
+        catalog.restoreFrom(fresh);
     }
 
-    private void loadFromStore() throws Exception {
+    private void loadInto(Catalog target) throws Exception {
         if (store == null) return;
         List<Catalog.Database> databases = store.loadDatabases();
         for (Catalog.Database db : databases) {
-            catalog.createDatabase(db);
+            target.createDatabase(db);
         }
-        if (catalog.getDatabase("default").isEmpty()) {
-            catalog.createDatabase(new Catalog.Database("default", null, "default database"));
+        if (target.getDatabase("default").isEmpty()) {
+            target.createDatabase(new Catalog.Database("default", null, "default database"));
         }
         List<Catalog.Table> tables = store.loadTables(null);
         for (Catalog.Table t : tables) {
             String database = t.database();
-            if (catalog.getDatabase(database).isEmpty()) {
-                catalog.createDatabase(new Catalog.Database(database, null, database + " database"));
+            if (target.getDatabase(database).isEmpty()) {
+                target.createDatabase(new Catalog.Database(database, null, database + " database"));
             }
         }
         for (Catalog.Table t : tables) {
-            catalog.createTable(t);
+            target.createTable(t);
         }
     }
 

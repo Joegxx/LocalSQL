@@ -1,0 +1,178 @@
+localsql-thrift/src/test/java/io/github/joegxx/localsql/thrift/F1ResolutionGateTest.java
+  s_3c9a884ba86f2d::t_b66261f6cda12b 88
+  s_3c9a884ba86f2d::t_dd5f640199e6b5 66-68
+  s_3c9a884ba86f2d::t_4380a672d91176 1-65,69-87,89-93
+docs/usage.md
+  s_a34738d0803e83::t_86fe5f6eb7ce94 5-12,15
+localsql-thrift/src/main/java/io/github/joegxx/localsql/thrift/ThriftServer.java
+  s_a34738d0803e83::t_9d1061b188ac4b 38-40,44-46,51-53,65-66
+  s_3c9a884ba86f2d::t_a542d6f86a143d 82-91,94-102
+  s_a34738d0803e83::t_d69dcd579fe0ff 58-64,67-71,73
+localsql-app/src/main/java/io/github/joegxx/localsql/app/Main.java
+  s_a34738d0803e83::t_44519b64818d41 95,111
+  s_a34738d0803e83::t_d93ebaf68a3070 67-68,71
+localsql-thrift/src/test/java/io/github/joegxx/localsql/thrift/F2UnknownCommitRecoveryTest.java
+  s_3c9a884ba86f2d::t_6b0b6e17dfdbfb 1-2,4-91,96-123,128-186
+  s_3c9a884ba86f2d::t_d5a204c5fc5bff 124-127
+  s_3c9a884ba86f2d::t_8cfdcb64b149b1 92-95
+  s_3c9a884ba86f2d::t_f2ae1f4792e051 3
+localsql-ir/src/main/java/io/github/joegxx/localsql/ir/validation/ResolutionGate.java
+  s_3c9a884ba86f2d::t_bf31713ff23939 1-40
+localsql-rewrite/src/main/java/io/github/joegxx/localsql/rewrite/ExpressionLowering.java
+  s_a34738d0803e83::t_d77b69e77cf302 370-375
+  s_a34738d0803e83::t_ac48d6d0a17dce 66,85-94,97
+localsql-ir/src/main/java/io/github/joegxx/localsql/ir/visitor/IrVisitor.java
+  s_a34738d0803e83::t_85baf0f0953ebb 44,49
+localsql-app/pom.xml
+  s_3c9a884ba86f2d::t_b83a535423a4e9 117-122,124-132
+  s_3c9a884ba86f2d::t_01989f09d832da 123
+localsql-thrift/src/test/java/io/github/joegxx/localsql/thrift/F1TypePropagationTest.java
+  s_3c9a884ba86f2d::t_d2e0c6ddca676b 1-39,41-160
+  s_3c9a884ba86f2d::t_54e781371f6389 40
+localsql-app/src/main/java/io/github/joegxx/localsql/app/FunctionMapLoader.java
+  s_a34738d0803e83::t_77619d7037f0a0 3-4,26-27,31,33-34
+  s_a34738d0803e83::t_13c02a6f4e8920 57-64,66
+localsql-thrift/src/test/java/io/github/joegxx/localsql/thrift/RewriteRenameContractTest.java
+  s_a34738d0803e83::t_be21d8d76c35a4 104
+  s_a34738d0803e83::t_1d4ca64e26e9b2 14,57,98-101,105-106
+localsql-thrift/src/test/java/io/github/joegxx/localsql/thrift/UdtfPipelineTest.java
+  s_a34738d0803e83::t_a26fc5c15c9ebd 99-106
+localsql-app/src/test/java/io/github/joegxx/localsql/app/RuntimeJarUdfArtifactIT.java
+  s_3c9a884ba86f2d::t_bb961acc6ffe80 304
+  s_3c9a884ba86f2d::t_1a63b5de972a99 124,128
+  s_3c9a884ba86f2d::t_b53ccf4edbfd18 157
+  s_3c9a884ba86f2d::t_79ec08c9e9c7ba 1-123,125-127,129-156,158-303,305-447
+localsql-thrift/src/test/java/io/github/joegxx/localsql/thrift/A3UdfConflictPolicyTest.java
+  s_3c9a884ba86f2d::t_d49d5d1c4e7fca 1-100
+localsql-rewrite/src/main/java/io/github/joegxx/localsql/rewrite/RewriteEngine.java
+  s_a34738d0803e83::t_786553aa080bad 32-42,52-60
+localsql-catalog/src/main/java/io/github/joegxx/localsql/catalog/CatalogService.java
+  s_3c9a884ba86f2d::t_7cd97e96a4c229 31
+  s_3c9a884ba86f2d::t_849117e8885931 52-57,63-65,68,72,74-75,80-81,85
+AGENTS.md
+  s_a34738d0803e83::t_5f21613e0c208c 235
+  s_3c9a884ba86f2d::t_34cb4237d18591 54
+  s_a34738d0803e83::t_dbf6ab6730620e 158
+  s_3c9a884ba86f2d::t_f22293d223d2df 239,241
+  s_3c9a884ba86f2d::t_5107a8d12b4d10 121
+  s_3c9a884ba86f2d::t_096dc4fae79b2c 167
+  s_a34738d0803e83::t_2053af00140bef 237
+  s_a34738d0803e83::t_5780899b552049 240
+  s_a34738d0803e83::t_5d2f76ebf7e909 243
+docs/development-plan.md
+  s_a34738d0803e83::t_c6a258940009dc 15,121,135-136
+  s_3c9a884ba86f2d::t_bb1045d2945dee 245,247
+  s_a34738d0803e83::t_5f21613e0c208c 5,348,356
+  s_3c9a884ba86f2d::t_1fa9225d19cf8f 164
+  s_3c9a884ba86f2d::t_09cb9aba70211e 179-182
+  s_3c9a884ba86f2d::t_a72c477488a71e 17
+  s_3c9a884ba86f2d::t_b378bfa9771878 20,228,246,248
+  s_a34738d0803e83::t_5d2f76ebf7e909 274
+  s_3c9a884ba86f2d::t_096dc4fae79b2c 16,140,160
+  s_3c9a884ba86f2d::t_ec6befb18c7277 14,116,159
+  s_a34738d0803e83::t_2053af00140bef 270,275
+  s_a34738d0803e83::t_5780899b552049 273
+  s_a34738d0803e83::t_ff3232a22f4374 18,186,203-204
+  s_3c9a884ba86f2d::t_dbb1092fd68244 201-202
+  s_3c9a884ba86f2d::t_a266e155693a6a 134,279-280
+  s_3c9a884ba86f2d::t_e528d9d62b352b 276-278,281-282,289-292,302-307
+  s_3c9a884ba86f2d::t_09dccdcdfd304b 3
+localsql-analyzer/src/main/java/io/github/joegxx/localsql/analyzer/TypeInference.java
+  s_3c9a884ba86f2d::t_8c9d6bc28b9c8c 1-305,307-331
+  s_3c9a884ba86f2d::t_1528866b041d9b 306
+localsql-app/src/test/java/io/github/joegxx/localsql/app/FunctionMapLoaderTest.java
+  s_a34738d0803e83::t_2a2118db1ae65e 30,43-51
+localsql-rewrite/src/test/java/io/github/joegxx/localsql/rewrite/CustomFunctionRulesTest.java
+  s_a34738d0803e83::t_7e56b33c432130 84,89-92
+  s_a34738d0803e83::t_e0a5bc1e48664b 1-38,45-83,85-88,93-102
+  s_a34738d0803e83::t_5a50ddf9020220 39-44
+localsql-thrift/src/test/java/io/github/joegxx/localsql/thrift/UdfPipelineTest.java
+  s_a34738d0803e83::t_3a27056115281d 87-99
+localsql-thrift/src/test/java/io/github/joegxx/localsql/thrift/A2MetadataSnapshotTest.java
+  s_3c9a884ba86f2d::t_ff9c1d09724b2d 99
+  s_3c9a884ba86f2d::t_b005dad3148231 82,86-97,107
+  s_3c9a884ba86f2d::t_fd98dd268665aa 1-81,83-85,98,100-106,108-190
+localsql-thrift/src/test/java/io/github/joegxx/localsql/thrift/CustomFunctionMapTest.java
+  s_a34738d0803e83::t_58987b7f3f89c5 61-93
+  s_a34738d0803e83::t_9d8f23b40b85ee 7,29,32
+localsql-analyzer/src/main/java/io/github/joegxx/localsql/analyzer/SemanticAnalyzer.java
+  s_3c9a884ba86f2d::t_46699bd7162374 281-282,287,311,714,721,910,913,931-933,936-939
+  s_3c9a884ba86f2d::t_2202b9368500b6 742-768,850-853
+  s_3c9a884ba86f2d::t_4cf207a591da00 825-827,835-838,841-843,846,854,863-865,868-870,875-877,882-884,925-926,929-930,940,946,953,960-961,968-982,984,993-996
+  s_3c9a884ba86f2d::t_550f3bd527b5df 35-40,56-64,68-70,80,87,93,100,275
+  s_3c9a884ba86f2d::t_293fbfc7dea492 934-935
+  s_3c9a884ba86f2d::t_5b32d490b0088a 983,985-992,997-999
+localsql-thrift/src/test/java/io/github/joegxx/localsql/thrift/F5ProtocolLifecycleTest.java
+  s_3c9a884ba86f2d::t_20b42dad8fee7d 235-240,266-267
+  s_3c9a884ba86f2d::t_5ee5bb9d5bab52 367,369-372
+  s_3c9a884ba86f2d::t_cf5bdf9a0f7ca6 1-48,50-198,221-234,241-265,268-366,368,373-379
+  s_3c9a884ba86f2d::t_157e8c4052953c 208-220
+  s_3c9a884ba86f2d::t_7b94bfe6a782cd 49
+  s_3c9a884ba86f2d::t_7f59b2c4f7f668 199-207
+localsql-thrift/src/test/java/io/github/joegxx/localsql/thrift/ThriftQueryRunner.java
+  s_3c9a884ba86f2d::t_498e99e0889f05 50
+localsql-thrift/src/main/java/io/github/joegxx/localsql/thrift/LocalSqlThriftService.java
+  s_3c9a884ba86f2d::t_011160fcb4f24e 535-538
+  s_3c9a884ba86f2d::t_dd0aa2be0741f6 280-286,307,348
+  s_3c9a884ba86f2d::t_b4684c97107f59 256,259,268-269,290,321,323,332-333,368,373,399-400
+  s_3c9a884ba86f2d::t_8bef527a7a8956 151-160
+  s_3c9a884ba86f2d::t_a8bc946429a80d 189-194,197-202,218,221,226-227
+  s_3c9a884ba86f2d::t_b0c5579a3d8bd5 306
+  s_3c9a884ba86f2d::t_e1c9a072cbc418 63-68,72,76-77,81-97
+  s_3c9a884ba86f2d::t_debf3f473ed8a2 494-500
+  s_3c9a884ba86f2d::t_b0235e3ef927b0 308-318,349-364
+  s_3c9a884ba86f2d::t_d4807ce5e11545 736-754,758-778
+  s_3c9a884ba86f2d::t_5613f182235a62 418-425,427-432,438-446,451-455,461-465,468-470
+localsql-rewrite/src/main/java/io/github/joegxx/localsql/rewrite/CustomFunctionRules.java
+  s_a34738d0803e83::t_7944faa5080a94 1-132
+docs/functions.md
+  s_a34738d0803e83::t_d191d387ad0eed 233-260
+localsql-thrift/src/test/java/io/github/joegxx/localsql/thrift/ThriftWireTypeAndPaginationTest.java
+  s_3c9a884ba86f2d::t_14ee0b6f75fb5f 155-157
+  s_3c9a884ba86f2d::t_a55adb5a582653 97
+  s_3c9a884ba86f2d::t_1fb381b58d631e 214
+  s_3c9a884ba86f2d::t_3026d51d76b94a 1-96,98-154,158-213,215-324
+localsql-ir/src/main/java/io/github/joegxx/localsql/ir/expression/ArgumentPlaceholder.java
+  s_a34738d0803e83::t_aade87b3371fb0 1-24
+localsql-rewrite/src/main/java/io/github/joegxx/localsql/rewrite/FunctionTemplateCompiler.java
+  s_a34738d0803e83::t_ac6c7f4f4854b9 120-129
+  s_a34738d0803e83::t_7747045e9db925 150-155
+  s_a34738d0803e83::t_e81b26e2a83f67 1-119,130-149,156-283
+localsql-thrift/src/main/java/io/github/joegxx/localsql/thrift/SqlPipeline.java
+  s_a34738d0803e83::t_9972033ec6a398 387,390
+  s_a34738d0803e83::t_4ab216b966f348 45
+  s_3c9a884ba86f2d::t_293fbfc7dea492 109,111,133-134,137-146
+  s_a34738d0803e83::t_240998c2052608 135-136
+  s_3c9a884ba86f2d::t_b278ca5a636d14 183-187
+  s_3c9a884ba86f2d::t_5dee8b98465b59 251-255,263,266,269,274-281,287-374
+  s_a34738d0803e83::t_43d9b3fc67c5a4 403,422,435-442
+  s_a34738d0803e83::t_effd485ec2541f 17
+  s_3c9a884ba86f2d::t_0d7180eda872f3 64-91
+  s_a34738d0803e83::t_45c529511c55ed 102-106,116-118
+  s_3c9a884ba86f2d::t_c2e256cb27e3a9 259
+  s_3c9a884ba86f2d::t_3abdb9f15d10e1 15,201,211,603,691,734
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.54-trip",
+  "base_commit_sha": "0c9c7b9cc3fa04c5eca5ed5ff022906172ea416d",
+  "prompts": {},
+  "sessions": {
+    "s_3c9a884ba86f2d": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_e1720ec2dffe6xXQedIuli9WvE",
+        "model": "deepseek-v4.1-flash-economy"
+      },
+      "human_author": "xiaopengguo <xiaopengguo@trip.com>"
+    },
+    "s_a34738d0803e83": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_dcb295e50ffef3HI0i8f2UBldh",
+        "model": "deepseek-v4.1-flash-economy"
+      },
+      "human_author": "xiaopengguo <xiaopengguo@trip.com>"
+    }
+  }
+}
